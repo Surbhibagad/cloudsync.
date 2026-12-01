@@ -2,7 +2,7 @@
 
 A secure, multi-user cloud storage application. Users register, log in, and upload, organize, search, download, and delete files. File contents live in MinIO (S3-compatible object storage). Metadata lives in PostgreSQL. Access is protected with Spring Security and JWT.
 
-> **Status:** Phase 1 (project scaffold). The application starts and exposes a health endpoint. Authentication and file features are not implemented yet.
+> **Status:** Phase 2 (database and object storage). The application connects to PostgreSQL (schema managed by Flyway) and to S3-compatible object storage, and exposes health and connectivity endpoints. Authentication and file features are not implemented yet.
 
 ## Features (planned)
 - Registration and login with BCrypt and JWT
@@ -15,7 +15,7 @@ A secure, multi-user cloud storage application. Users register, log in, and uplo
 - Docker Compose environment and GitHub Actions CI
 
 ## Tech stack
-Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, PostgreSQL, MinIO, Maven, JUnit 5, Mockito, HTML/CSS/JavaScript, Docker Compose, GitHub Actions. Flyway, springdoc-openapi, the MinIO SDK, JWT support and Testcontainers are added in later phases.
+Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, Flyway, PostgreSQL, MinIO Java SDK, Maven, JUnit 5, Mockito, HTML/CSS/JavaScript, Docker Compose, GitHub Actions. springdoc-openapi, JWT support and Testcontainers are added in later phases.
 
 ## Documentation
 | Document | Contents |
@@ -34,7 +34,11 @@ Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, PostgreSQL, MinIO,
 - Docker Desktop (running, WSL 2 backend)
 - An IDE with Java and Maven support (IntelliJ IDEA or Google Antigravity)
 
-PostgreSQL and MinIO run in Docker. A separate PostgreSQL installation is not required. If you have one on port 5432, there is no conflict: the Docker container is published on host port **5433**.
+PostgreSQL and object storage run in Docker. A separate PostgreSQL installation is not required. If you have one on port 5432, there is no conflict: the Docker container is published on host port **5433**.
+
+### About the object storage image
+
+MinIO removed its official `minio/minio` images from Docker Hub in 2026, so `docker pull minio/minio` fails with "pull access denied". The image is therefore a setting: `MINIO_IMAGE` in `.env`. The default in `.env.example` is `cgr.dev/chainguard/minio:latest`. Check that the image you choose can be pulled with `docker pull <image>` before you start the stack. Because the application talks to storage through the standard S3 API, the image can be replaced without code changes.
 
 ## Run locally (PowerShell)
 
@@ -43,14 +47,14 @@ PostgreSQL and MinIO run in Docker. A separate PostgreSQL installation is not re
 Copy-Item .env.example .env
 notepad .env
 
-# 2. Start PostgreSQL (and MinIO) in Docker
+# 2. Start PostgreSQL and object storage in Docker
 docker compose up -d
 docker compose ps
 
 # 3. Run the tests
 mvn test
 
-# 4. Start the application
+# 4. Start the application (Flyway creates the tables, the bucket is created automatically)
 mvn spring-boot:run
 ```
 
@@ -58,10 +62,15 @@ Check that it works (in a second PowerShell window):
 
 ```powershell
 Invoke-RestMethod http://localhost:8080/api/v1/health
+Invoke-RestMethod http://localhost:8080/api/v1/health/dependencies
 Invoke-RestMethod http://localhost:8080/actuator/health
 ```
 
+`/api/v1/health/dependencies` reports `UP` for the database and for storage when both are reachable. If one is down it returns HTTP 503 with `DOWN` for that part.
+
 Stop the application with `Ctrl+C`. Stop Docker with `docker compose down` (data is kept in volumes; `docker compose down -v` deletes it).
+
+The object storage web console is available at http://localhost:9001 (log in with `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`).
 
 ## Project structure
 
@@ -74,27 +83,29 @@ cloudsync/
 └── src/
     ├── main/java/com/cloudsync/
     │   ├── CloudSyncApplication.java
-    │   ├── config/         # ClockConfig
-    │   ├── controller/     # HealthController
-    │   ├── service/        # HealthService
-    │   ├── repository/     # (Phase 2)
-    │   ├── entity/         # (Phase 2)
-    │   ├── dto/            # HealthResponse
+    │   ├── config/         # ClockConfig, StorageProperties, MinioConfig
+    │   ├── controller/     # HealthController, ConnectivityController
+    │   ├── service/        # HealthService, ConnectivityService
+    │   ├── repository/     # UserRepository, FileMetadataRepository
+    │   ├── entity/         # User, FileMetadata
+    │   ├── dto/            # HealthResponse, ConnectivityResponse
     │   ├── security/       # SecurityConfig
     │   ├── exception/      # (Phase 10)
-    │   ├── storage/        # (Phase 4)
+    │   ├── storage/        # BucketInitializer
     │   └── util/
-    ├── main/resources/application.yml
+    ├── main/resources/
+    │   ├── application.yml
+    │   └── db/migration/   # V1 users, V2 file_metadata (Flyway)
     └── test/java/com/cloudsync/   # unit tests
 ```
 
 ## Roadmap and progress
 
 - [x] Phase 0: Environment and planning documents
-- [ ] Phase 1: Spring Boot scaffold, Docker Compose (PostgreSQL + MinIO), config (code delivered, awaiting your verification)
-- [ ] Phase 2: Flyway migrations, entities, repositories
+- [x] Phase 1: Spring Boot scaffold, health endpoint, PostgreSQL in Docker Compose
+- [ ] Phase 2: Database and object storage: Flyway migrations, entities, repositories, MinIO connectivity (code delivered, awaiting verification)
 - [ ] Phase 3: Authentication (BCrypt, JWT, Spring Security)
-- [ ] Phase 4: MinIO storage layer
+- [ ] Phase 4: Storage service layer (upload and download streaming; the client and bucket setup are already done in Phase 2)
 - [ ] Phase 5: Upload, download, delete, list with authorization
 - [ ] Phase 6: Metadata, folders, search, pagination
 - [ ] Phase 7: Duplicate detection (SHA-256)
@@ -109,7 +120,7 @@ cloudsync/
 - [ ] Phase 16: Final documentation and polish
 
 ## Security
-Secrets are provided through environment variables or the git-ignored `.env` file. Only `.env.example` is committed. All endpoints except the health checks are denied by default until authentication is added in Phase 3.
+Secrets are provided through environment variables or the git-ignored `.env` file. Only `.env.example` is committed. All endpoints except the health checks are denied by default until authentication is added in Phase 3. The storage bucket is private. The `/api/v1/health/dependencies` endpoint reports only UP or DOWN and never exposes hostnames, credentials or error details.
 
 ## License
 To be decided.

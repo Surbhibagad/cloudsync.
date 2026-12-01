@@ -60,6 +60,38 @@
             <scope>runtime</scope>
         </dependency>
 
+        <!-- Database migrations: Flyway runs the SQL files in db/migration at startup -->
+        <dependency>
+            <groupId>org.springframework.boot</groupId>
+            <artifactId>spring-boot-starter-flyway</artifactId>
+        </dependency>
+        <!-- Flyway needs this extra module to talk to PostgreSQL -->
+        <dependency>
+            <groupId>org.flywaydb</groupId>
+            <artifactId>flyway-database-postgresql</artifactId>
+            <scope>runtime</scope>
+        </dependency>
+
+        <!-- Client library for MinIO / S3-compatible object storage -->
+        <dependency>
+            <groupId>io.minio</groupId>
+            <artifactId>minio</artifactId>
+            <version>9.0.4</version>
+            <exclusions>
+                <!-- OkHttp 5 is published as platform-specific artifacts. Maven resolves the plain
+                     "okhttp" artifact to an empty stub jar, so we exclude it and add the JVM one below. -->
+                <exclusion>
+                    <groupId>com.squareup.okhttp3</groupId>
+                    <artifactId>okhttp</artifactId>
+                </exclusion>
+            </exclusions>
+        </dependency>
+        <dependency>
+            <groupId>com.squareup.okhttp3</groupId>
+            <artifactId>okhttp-jvm</artifactId>
+            <version>5.5.1</version> <!-- same version the MinIO SDK was resolving -->
+        </dependency>
+
         <!-- JUnit 5, Mockito, AssertJ -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

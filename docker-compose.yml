@@ -20,12 +20,15 @@ services:
       timeout: 5s
       retries: 10
 
-  # MinIO is first used by the application in Phase 4. You can start only PostgreSQL with:
-  #   docker compose up -d postgres
+  # S3-compatible object storage. The public "minio/minio" images were removed from Docker Hub,
+  # so the image is configurable through MINIO_IMAGE in .env (see .env.example).
   minio:
-    image: minio/minio:latest
+    image: ${MINIO_IMAGE:?Set MINIO_IMAGE in .env}
     container_name: cloudsync-minio
     restart: unless-stopped
+    # Chainguard's image runs as uid 65532, which cannot write to a fresh Docker volume.
+    # Running as root inside the container is acceptable for LOCAL development only.
+    user: "0:0"
     command: server /data --console-address ":9001"
     environment:
       MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER in .env}

@@ -29,7 +29,8 @@ public class SecurityConfig {
                 .httpBasic(basic -> basic.disable())
                 .logout(logout -> logout.disable())
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers("/api/v1/health", "/actuator/health", "/actuator/health/**").permitAll()
+                        .requestMatchers("/api/v1/health", "/api/v1/health/**",
+                                "/actuator/health", "/actuator/health/**").permitAll()
                         .anyRequest().denyAll());
         return http.build();
     }

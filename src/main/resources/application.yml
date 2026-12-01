@@ -18,11 +18,20 @@ spring:
   jpa:
     open-in-view: false          # do not keep a DB session open while rendering responses
     hibernate:
-      ddl-auto: validate         # Flyway (Phase 2) owns the schema, Hibernate only checks it
+      ddl-auto: validate         # Flyway owns the schema, Hibernate only checks that entities match it
     properties:
       hibernate:
         jdbc:
           time_zone: UTC
+
+cloudsync:
+  storage:
+    endpoint: ${MINIO_ENDPOINT:http://localhost:9000}
+    # Local development uses the MinIO root account. In production, create a dedicated
+    # access key that is allowed to use only this bucket.
+    access-key: ${MINIO_ROOT_USER}
+    secret-key: ${MINIO_ROOT_PASSWORD}
+    bucket: ${MINIO_BUCKET:cloudsync-files}
 
 server:
   port: 8080
