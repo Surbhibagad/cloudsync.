@@ -1,0 +1,5 @@
+# Normalize line endings so Windows and Linux (CI) agree.
+* text=auto
+*.sh text eol=lf
+*.png binary
+*.jpg binary

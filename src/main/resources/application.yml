@@ -1,0 +1,40 @@
+spring:
+  application:
+    name: cloudsync
+
+  config:
+    # Loads KEY=value pairs from a local .env file if it exists (the file is git-ignored).
+    import: optional:file:.env[.properties]
+
+  datasource:
+    # No defaults for credentials on purpose: a missing value stops the app at startup.
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5433}/${DB_NAME}
+    username: ${DB_USER}
+    password: ${DB_PASSWORD}
+    hikari:
+      maximum-pool-size: 10
+      connection-timeout: 5000
+
+  jpa:
+    open-in-view: false          # do not keep a DB session open while rendering responses
+    hibernate:
+      ddl-auto: validate         # Flyway (Phase 2) owns the schema, Hibernate only checks it
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+
+server:
+  port: 8080
+  error:
+    include-stacktrace: never
+    include-message: never
+
+management:
+  endpoints:
+    web:
+      exposure:
+        include: health          # expose nothing but health
+  endpoint:
+    health:
+      show-details: never
