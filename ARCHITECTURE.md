@@ -23,7 +23,7 @@ A monolith is chosen on purpose: the requirements do not justify distributed ser
 
 ## 2. Technology stack
 
-Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, Flyway, PostgreSQL, MinIO Java SDK, jjwt (or Spring's JWT support), springdoc-openapi, Maven, JUnit 5, Mockito, Testcontainers, Docker Compose, GitHub Actions.
+Java 21, Spring Boot 4.1.1, Spring Security (with its built-in JWT support, no third-party JWT library), Spring Data JPA, Flyway, PostgreSQL, MinIO Java SDK, springdoc-openapi, Maven, JUnit 5, Mockito, Testcontainers, Docker Compose, GitHub Actions.
 
 Already in the build (Phase 1): web MVC, data JPA, security, validation, actuator, PostgreSQL driver, and the Spring Boot test starter. Everything else is added in the phase that first needs it.
 
@@ -128,7 +128,13 @@ GitHub Actions runs `mvn verify` on every push and pull request. Docker image bu
 
 Configuration flow: `.env` (local, git-ignored) supplies values to both Docker Compose (variable substitution) and Spring Boot (`spring.config.import`), so there is a single source of local configuration. `.env.example` documents the keys.
 
-Not yet present: Flyway and the schema (Phase 2), authentication (Phase 3), MinIO client (Phase 4), global exception handling (Phase 10).
+Added in Phase 2: Flyway migrations, `User` and `FileMetadata` entities and repositories, the MinIO client and bucket initializer, and the `/api/v1/health/dependencies` connectivity check.
+
+Added in Phase 3 (details in [SECURITY.md](SECURITY.md)): registration and login, BCrypt password hashing, JWT access tokens (HS256, signed and verified with Spring Security's own JWT support), the Bearer-token filter, URL authorization rules with USER and ADMIN roles, an explicit CORS allow-list, and one JSON error format for every failure, including those raised inside the security filters.
+
+Request path for a protected call: `CorsFilter` -> `BearerTokenAuthenticationFilter` (verifies the JWT, builds the authentication from the `sub` and `roles` claims) -> authorization rules -> controller -> service. The caller's id is always read from the verified token through `CurrentUser`, never from request input.
+
+Not yet present: MinIO upload and download streaming (Phase 4 onward), file-level authorization (Phase 5), the complete global exception handler (Phase 10).
 
 ## 12. Scalability notes (for interviews, not v1 scope)
 The stateless app can scale horizontally behind a load balancer. MinIO supports distributed mode. PostgreSQL can add read replicas. Pre-signed URLs could offload transfers from the app.

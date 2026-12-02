@@ -1,6 +1,6 @@
 # CloudSync – Database Design
 
-**Status:** v0.2 (Phase 2 implemented). Database: PostgreSQL 17. The schema is owned by Flyway migrations in `src/main/resources/db/migration`. Hibernate runs with `ddl-auto: validate`, so it only checks that the entities match the tables and never changes them.
+**Status:** v0.3 (Phase 3: `users.role` added). Database: PostgreSQL 17. The schema is owned by Flyway migrations in `src/main/resources/db/migration`. Hibernate runs with `ddl-auto: validate`, so it only checks that the entities match the tables and never changes them.
 
 ## 1. Implemented schema (Phase 2)
 
@@ -16,6 +16,7 @@ users 1 ──── * file_metadata
 | name | VARCHAR(100) | NOT NULL, must not be blank |
 | email | VARCHAR(255) | NOT NULL, UNIQUE, must be lowercase (CHECK) |
 | password_hash | VARCHAR(100) | NOT NULL. BCrypt hash, never a plain password |
+| role | VARCHAR(20) | NOT NULL, default `USER`, CHECK in (`USER`, `ADMIN`). Added by migration V3 |
 | created_at | TIMESTAMPTZ | NOT NULL, default `now()` |
 | updated_at | TIMESTAMPTZ | NOT NULL, default `now()` |
 
@@ -82,10 +83,11 @@ The Phase 0 design had more than the current two tables. These come back through
 
 | Migration (planned) | Content | Phase |
 |---|---|---|
-| V3 | `roles` and `user_roles` (USER, ADMIN) | Authentication |
 | V4 | `file_metadata.status` (`ACTIVE`, `DELETED`) and `deleted_at`, for soft delete | File operations |
 | V5 | `folders` table and `file_metadata.folder_id` | Metadata and organization |
 | V6 | `users.storage_quota_bytes` (default 1 GB) | Usage and quota |
+
+**Done in Phase 3 instead of the planned roles tables:** migration `V3__add_user_role.sql` adds a single `users.role` column (`USER` or `ADMIN`). One role per user is all the application needs now. A separate `roles` / `user_roles` pair can replace it in a later migration if users ever need several roles at once. The role is stored as text, so reordering the Java enum can never change stored data.
 
 Rules for migrations: never edit a migration that has already been applied. Flyway stores a checksum of each one and refuses to start if an applied file changes. Always add a new `V<n>__description.sql` instead.
 

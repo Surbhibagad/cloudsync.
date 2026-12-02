@@ -2,6 +2,8 @@ package com.cloudsync.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
 import jakarta.persistence.Id;
@@ -36,6 +38,11 @@ public class User {
     @Column(name = "password_hash", nullable = false, length = 100)
     private String passwordHash;
 
+    /** Stored as text ("USER" or "ADMIN"), so reordering the enum can never change stored data. */
+    @Enumerated(EnumType.STRING)
+    @Column(name = "role", nullable = false, length = 20)
+    private Role role;
+
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
     private Instant createdAt;
@@ -52,6 +59,8 @@ public class User {
         this.name = Objects.requireNonNull(name, "name");
         this.email = normalizeEmail(email);
         this.passwordHash = Objects.requireNonNull(passwordHash, "passwordHash");
+        // New accounts are always plain users. There is deliberately no way to pick the role here.
+        this.role = Role.USER;
     }
 
     /** The database requires lowercase emails, so we normalize before storing. */
@@ -85,6 +94,10 @@ public class User {
 
     public void setPasswordHash(String passwordHash) {
         this.passwordHash = Objects.requireNonNull(passwordHash, "passwordHash");
+    }
+
+    public Role getRole() {
+        return role;
     }
 
     public Instant getCreatedAt() {

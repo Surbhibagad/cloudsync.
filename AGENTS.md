@@ -37,7 +37,7 @@ Senior software architect, senior Java backend engineer, cloud and DevOps engine
 
 ## Code quality
 - Java naming conventions, SOLID where appropriate, meaningful exceptions through a global `@RestControllerAdvice`.
-- Bean Validation on inputs. Consistent response envelope (see API.md).
+- Bean Validation on inputs. Successful responses return the DTO directly. Every error uses the standard error envelope (see API.md).
 - SLF4J logging, no sensitive data.
 - Every feature ships with tests (JUnit 5 + Mockito for units, Testcontainers for integration).
 
