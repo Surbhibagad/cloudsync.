@@ -28,7 +28,7 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
  *
  * <p>Rules, evaluated top to bottom (first match wins):
  * <ol>
- *   <li>register, login, health: public</li>
+ *   <li>register, login, health and the API documentation (Swagger UI): public</li>
  *   <li>{@code /api/v1/admin/**}: ADMIN role only</li>
  *   <li>everything else: any authenticated user. Unknown URLs need a valid token too,
  *       so the API never reveals which paths exist.</li>
@@ -72,6 +72,10 @@ public class SecurityConfig {
                         .requestMatchers(HttpMethod.POST, REGISTER_PATH, LOGIN_PATH).permitAll()
                         .requestMatchers(HttpMethod.GET, "/api/v1/health", "/api/v1/health/**",
                                 "/actuator/health", "/actuator/health/**").permitAll()
+                        // API documentation. Only describes the endpoints, it exposes no data. Disabled
+                        // entirely with SWAGGER_ENABLED=false (the paths then answer 404 instead).
+                        .requestMatchers(HttpMethod.GET, "/swagger-ui.html", "/swagger-ui/**",
+                                "/v3/api-docs", "/v3/api-docs/**").permitAll()
                         // Spring forwards unhandled errors to /error. Without this the real error
                         // would be hidden behind a 401.
                         .requestMatchers("/error").permitAll()

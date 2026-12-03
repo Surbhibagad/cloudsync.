@@ -4,18 +4,29 @@ import com.cloudsync.dto.ErrorResponse;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.List;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.HttpStatusCode;
 import org.springframework.http.ResponseEntity;
 import org.springframework.http.converter.HttpMessageNotReadableException;
+import org.springframework.security.access.AccessDeniedException;
+import org.springframework.security.core.AuthenticationException;
 import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
+import org.springframework.web.multipart.MaxUploadSizeExceededException;
+import org.springframework.web.multipart.MultipartException;
+import org.springframework.web.multipart.support.MissingServletRequestPartException;
 
 /**
- * Turns exceptions thrown by controllers and services into the standard {@link ErrorResponse}.
+ * Turns exceptions thrown by controllers and services into the standard {@link ErrorResponse}, so
+ * every failure has the same JSON shape and never leaks internals.
  *
- * <p>Only the exceptions Phase 3 can produce are handled here. The complete catch-all handler
- * (unexpected errors, unsupported methods, and so on) comes in Phase 10.
+ * <p>Spring picks the most specific handler for an exception. The last handler, for plain
+ * {@link Exception}, is the safety net: anything unexpected becomes a generic 500 and the details
+ * go only to the server log.
  *
  * <p>Errors that happen inside the security filters (missing, invalid or expired token, forbidden
  * access) never reach this class. They are handled by JsonAuthenticationEntryPoint and
@@ -24,11 +35,18 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 @RestControllerAdvice
 public class GlobalExceptionHandler {
 
+    private static final Logger log = LoggerFactory.getLogger(GlobalExceptionHandler.class);
+
+    /** 413 written as a number: the enum constant for it was renamed between Spring versions. */
+    private static final HttpStatusCode PAYLOAD_TOO_LARGE = HttpStatusCode.valueOf(413);
+
     private final Clock clock;
 
     public GlobalExceptionHandler(Clock clock) {
         this.clock = clock;
     }
+
+    // ---------------------------------------------------------------- bad input (400)
 
     @ExceptionHandler(MethodArgumentNotValidException.class)
     public ResponseEntity<ErrorResponse> handleValidation(MethodArgumentNotValidException ex) {
@@ -52,17 +70,117 @@ public class GlobalExceptionHandler {
         return build(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", ex.getMessage(), List.of());
     }
 
+    /** For example a file id in the URL that is not a UUID, or a date that cannot be parsed. */
+    @ExceptionHandler(MethodArgumentTypeMismatchException.class)
+    public ResponseEntity<ErrorResponse> handleTypeMismatch(MethodArgumentTypeMismatchException ex) {
+        return build(HttpStatus.BAD_REQUEST, "INVALID_REQUEST",
+                "Invalid value for parameter '" + ex.getName() + "'", List.of());
+    }
+
+    /** A multipart endpoint was called without the required part, for example no "file" field. */
+    @ExceptionHandler(MissingServletRequestPartException.class)
+    public ResponseEntity<ErrorResponse> handleMissingPart(MissingServletRequestPartException ex) {
+        return build(HttpStatus.BAD_REQUEST, "INVALID_REQUEST",
+                "Required part '" + ex.getRequestPartName() + "' is missing", List.of());
+    }
+
+    @ExceptionHandler(MultipartException.class)
+    public ResponseEntity<ErrorResponse> handleMultipart(MultipartException ex) {
+        return build(HttpStatus.BAD_REQUEST, "INVALID_REQUEST", "The request must be multipart/form-data", List.of());
+    }
+
+    // ---------------------------------------------------------------- authentication (401)
+
     @ExceptionHandler(AuthenticationFailedException.class)
     public ResponseEntity<ErrorResponse> handleAuthenticationFailed(AuthenticationFailedException ex) {
         return build(HttpStatus.UNAUTHORIZED, "AUTHENTICATION_FAILED", ex.getMessage(), List.of());
     }
+
+    // ---------------------------------------------------------------- files
+
+    /** 404 for a file that does not exist AND for a file owned by someone else (same answer on purpose). */
+    @ExceptionHandler(ResourceNotFoundException.class)
+    public ResponseEntity<ErrorResponse> handleNotFound(ResourceNotFoundException ex) {
+        return build(HttpStatus.NOT_FOUND, "NOT_FOUND", ex.getMessage(), List.of());
+    }
+
+    @ExceptionHandler(UnsupportedFileTypeException.class)
+    public ResponseEntity<ErrorResponse> handleUnsupportedType(UnsupportedFileTypeException ex) {
+        return build(HttpStatus.UNSUPPORTED_MEDIA_TYPE, "UNSUPPORTED_FILE_TYPE", ex.getMessage(), List.of());
+    }
+
+    @ExceptionHandler(FileTooLargeException.class)
+    public ResponseEntity<ErrorResponse> handleFileTooLarge(FileTooLargeException ex) {
+        return build(PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ex.getMessage(), List.of());
+    }
+
+    /** Raised by Spring itself, before our code runs, when the multipart size limit in application.yml is exceeded. */
+    @ExceptionHandler(MaxUploadSizeExceededException.class)
+    public ResponseEntity<ErrorResponse> handleUploadLimit(MaxUploadSizeExceededException ex) {
+        return build(PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE",
+                "The upload is larger than the maximum allowed size", List.of());
+    }
+
+    /** Storage is down or failing. The StorageException message is generic by design (the cause is only in the log). */
+    @ExceptionHandler(StorageException.class)
+    public ResponseEntity<ErrorResponse> handleStorage(StorageException ex) {
+        return build(HttpStatus.SERVICE_UNAVAILABLE, "STORAGE_UNAVAILABLE", ex.getMessage(), List.of());
+    }
+
+    // ---------------------------------------------------------------- accounts
 
     @ExceptionHandler(EmailAlreadyRegisteredException.class)
     public ResponseEntity<ErrorResponse> handleEmailTaken(EmailAlreadyRegisteredException ex) {
         return build(HttpStatus.CONFLICT, "EMAIL_ALREADY_REGISTERED", ex.getMessage(), List.of());
     }
 
-    private ResponseEntity<ErrorResponse> build(HttpStatus status, String code, String message, List<String> details) {
+    // ---------------------------------------------------------------- safety net
+
+    /**
+     * Everything not handled above.
+     *
+     * <ul>
+     *   <li>Spring's own web exceptions (wrong HTTP method, unsupported media type, unknown URL,
+     *       missing parameter) carry their own status code. They are converted to our format.</li>
+     *   <li>Security exceptions are re-thrown so Spring Security's own handlers answer 401/403.</li>
+     *   <li>Anything else is a bug or an outage: log it with the stack trace, tell the client nothing.</li>
+     * </ul>
+     */
+    @ExceptionHandler(Exception.class)
+    public ResponseEntity<ErrorResponse> handleUnexpected(Exception ex) throws Exception {
+        if (ex instanceof AccessDeniedException || ex instanceof AuthenticationException) {
+            throw ex;
+        }
+        if (ex instanceof org.springframework.web.ErrorResponse springError) {
+            HttpStatusCode status = springError.getStatusCode();
+            if (status.is5xxServerError()) {
+                log.error("Request failed", ex);
+            }
+            return ResponseEntity.status(status)
+                    .headers(springError.getHeaders())   // for example "Allow" on a 405
+                    .body(ErrorResponse.of(codeFor(status), messageFor(status), List.of(), Instant.now(clock)));
+        }
+        log.error("Unexpected error", ex);
+        return build(HttpStatus.INTERNAL_SERVER_ERROR, "INTERNAL_ERROR", "An unexpected error occurred", List.of());
+    }
+
+    private static String codeFor(HttpStatusCode status) {
+        return switch (status.value()) {
+            case 400 -> "INVALID_REQUEST";
+            case 404 -> "NOT_FOUND";
+            case 405 -> "METHOD_NOT_ALLOWED";
+            case 406 -> "NOT_ACCEPTABLE";
+            case 415 -> "UNSUPPORTED_MEDIA_TYPE";
+            default -> status.is5xxServerError() ? "INTERNAL_ERROR" : "REQUEST_REJECTED";
+        };
+    }
+
+    private static String messageFor(HttpStatusCode status) {
+        HttpStatus known = HttpStatus.resolve(status.value());
+        return known != null ? known.getReasonPhrase() : "Request could not be processed";
+    }
+
+    private ResponseEntity<ErrorResponse> build(HttpStatusCode status, String code, String message, List<String> details) {
         return ResponseEntity.status(status)
                 .body(ErrorResponse.of(code, message, details, Instant.now(clock)));
     }

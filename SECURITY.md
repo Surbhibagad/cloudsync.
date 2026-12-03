@@ -1,6 +1,6 @@
 # CloudSync – Security
 
-**Status:** v0.1 (Phase 3: authentication and authorization). Later phases add file-level authorization, upload validation and global error handling, and this document grows with them.
+**Status:** v0.2 (Phase 3 authentication and authorization, Phase 4 file security). Later phases add quota, rate limiting and more, and this document grows with them.
 
 ## 1. Authentication flow
 
@@ -123,6 +123,23 @@ CSRF protection is switched off. It defends against browsers attaching cookies a
 | Duplicate accounts through a race | Unique constraint on `users.email` in the database, mapped to `409` |
 | Leaking information through error pages | `include-message` and `include-stacktrace` are off. Custom JSON for security errors |
 
+## 8b. File security (Phase 4)
+
+| Threat | Mitigation |
+|---|---|
+| Reading, downloading or deleting another user's file | Every query includes the owner id from the token and the `ACTIVE` status. Another user's id gives the same `404` as a missing file. Ownership is checked before storage is touched. Tested in `FileServiceTest` and by the smoke test with a second user |
+| Path traversal through the file name | The storage key is `userId/random-uuid`, built by the server with nothing from the client. The display name is reduced to its last path segment, control characters and direction overrides are removed, leading dots are stripped (`FilenameSanitizer`) |
+| Uploading executables, scripts, HTML or SVG | Extension allowlist (`FileTypePolicy`). HTML and SVG are excluded on purpose, because a browser could run script inside them |
+| Disguised files (an exe renamed `.pdf`) | The first bytes must match the extension. Text types must contain no NUL bytes |
+| Lying `Content-Type` header | Ignored. The server assigns the content type from the extension |
+| Stored cross-site scripting through downloads | Downloads are `Content-Disposition: attachment` with `X-Content-Type-Options: nosniff` |
+| Denial of service with huge uploads | Limit 100 MB (`MAX_FILE_SIZE`), enforced by Spring before the controller runs and again in the service. Files above 1 MB are spooled to disk, not held in memory. Storage uploads stream |
+| SQL injection and LIKE-wildcard abuse in search | Criteria API with bind parameters. `%` and `_` typed by users are escaped. Sort fields come from a whitelist |
+| Unbounded result sets | Page size capped at 100 |
+| Leaking infrastructure details in errors | `StorageException` messages are generic, causes are only logged. Unexpected errors become a generic `500` |
+| Orphaned or half-written data after a failure | Status protocol and cleanup job (see ARCHITECTURE.md) |
+| API documentation exposing internals | Swagger only lists endpoints, no data. Switch it off with `SWAGGER_ENABLED=false` in production |
+
 ## 9. Known limitations (not yet addressed)
 
 These are real gaps. They are listed so they are decisions, not surprises.
@@ -137,6 +154,10 @@ These are real gaps. They are listed so they are decisions, not surprises.
 8. **Roles are read from the token**, not looked up per request. A demoted admin keeps the role until the token expires.
 9. **Where the frontend stores the token** (memory, `sessionStorage`, `localStorage`) decides how exposed it is to cross-site scripting. This is decided in Phase 13.
 10. **`/api/v1/health/dependencies` is public** and reports whether the database and storage are UP or DOWN. It never shows hostnames, credentials or error details, but it could be restricted later.
+11. **No malware scanning and no per-user quota yet.** The type check is an allowlist plus magic numbers, not an antivirus. Quota arrives in a later phase, until then one user can store unlimited files (each at most 100 MB).
+12. **Magic-number checks are shallow.** They stop disguised files, not a malformed but correctly started PDF or ZIP. Downloads are always attachments, which limits what such a file can do.
+13. **A delete racing with a download** can make the download fail with `503` instead of `404`.
+14. **Upload size limit and connection resets.** For a very large upload the server may close the connection instead of sending `413`, so some clients see a network error rather than the JSON message.
 
 ## 10. Verification
 
@@ -147,5 +168,8 @@ These are real gaps. They are listed so they are decisions, not surprises.
 | Filter chain: 401/403 formats, expired, forged and tampered tokens, `alg: none`, client-supplied ids, admin rule, CORS | `AuthSecurityTest` (the real Spring Security filter chain with real signed tokens, no database) |
 | CORS startup validation | `SecurityConfigTest` |
 | The running application with the real database | `scripts/auth-smoke-test.ps1` |
+| File rules, ownership, failure recovery | `FileServiceTest`, `StaleFileCleanerTest`, `FilenameSanitizerTest`, `FileTypePolicyTest` |
+| File HTTP contract and token-only identity | `FileControllerTest` |
+| Files against real PostgreSQL and MinIO, with two users | `scripts/files-smoke-test.ps1` |
 
 Run the automated tests with `mvn test` and the smoke test against the running application with `.\scripts\auth-smoke-test.ps1`.

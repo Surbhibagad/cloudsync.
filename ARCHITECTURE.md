@@ -1,6 +1,6 @@
 # CloudSync – System Architecture
 
-**Status:** v0.2 (Phase 1 scaffold implemented, see section 11)
+**Status:** v0.3 (Phases 1 to 4 implemented, see section 11)
 
 ## 1. Overview
 
@@ -134,7 +134,36 @@ Added in Phase 3 (details in [SECURITY.md](SECURITY.md)): registration and login
 
 Request path for a protected call: `CorsFilter` -> `BearerTokenAuthenticationFilter` (verifies the JWT, builds the authentication from the `sub` and `roles` claims) -> authorization rules -> controller -> service. The caller's id is always read from the verified token through `CurrentUser`, never from request input.
 
-Not yet present: MinIO upload and download streaming (Phase 4 onward), file-level authorization (Phase 5), the complete global exception handler (Phase 10).
+Added in Phase 4 (file management):
+
+| Piece | Role |
+|---|---|
+| `FileController` | HTTP only: multipart upload, list/search, metadata, download, delete. Gets the caller from the token |
+| `FileService` | Validation, ownership, and the upload/delete protocols below |
+| `StorageService` / `MinioStorageService` | `store`, `open`, `delete` by object key. SDK errors become a generic `StorageException` |
+| `DigestingInputStream` | Computes SHA-256 and the byte count while the upload streams to MinIO (single pass, no full copy in memory) |
+| `FilenameSanitizer`, `FileTypePolicy` | Display-name cleaning (no path traversal) and the extension + magic-number allowlist |
+| `FileSpecifications` | Optional WHERE conditions for search, built with the JPA Criteria API (bind parameters, no SQL text from users) |
+| `StaleFileCleaner` | Scheduled job that finishes interrupted uploads and deletes |
+| `GlobalExceptionHandler` | Now complete: every error, including Spring's own (405, 415, unknown URL) and unexpected ones (generic 500), uses the standard envelope |
+
+**Keeping database and storage consistent.** They cannot share a transaction, so `FileService` is deliberately not `@Transactional`: each repository call commits on its own, and the order of steps makes every failure repairable.
+
+```
+UPLOAD                                       DELETE
+1. INSERT row  status=UPLOADING (commit)     1. UPDATE row status=DELETING (commit)   -> file invisible
+2. stream bytes to MinIO (+ SHA-256)         2. remove object from MinIO
+3. UPDATE row  status=ACTIVE, size, hash     3. DELETE row
+on failure: remove object, remove row        on failure: keep row, the cleanup job retries
+```
+
+Invariant: **an object in storage always has a database row** (the row is created first and removed last). A crash can therefore leave a stale `UPLOADING` or `DELETING` row, but never an unknown object. `StaleFileCleaner` runs every 10 minutes and, for `UPLOADING` rows older than 1 hour and `DELETING` rows older than 2 minutes, removes the object (removing a missing object is not an error) and then the row. It is safe to run on several instances at once.
+
+Why not hold a database transaction around the upload: a slow upload would keep a pooled connection busy for its whole duration, and the transaction could not roll back MinIO anyway.
+
+Download: ownership is checked first, then the object is streamed to the response in chunks. The response is written directly rather than returned as a Spring `Resource`, so an HTTP `Range` header cannot make the framework read the one-shot stream twice.
+
+Not yet present: folders, duplicate detection, quota, trash (later phases), Testcontainers integration tests (Phase 12), login rate limiting (hardening).
 
 ## 12. Scalability notes (for interviews, not v1 scope)
 The stateless app can scale horizontally behind a load balancer. MinIO supports distributed mode. PostgreSQL can add read replicas. Pre-signed URLs could offload transfers from the app.

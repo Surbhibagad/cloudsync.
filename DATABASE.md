@@ -22,18 +22,21 @@ users 1 ──── * file_metadata
 
 The table is called `users` because `USER` is a reserved word in PostgreSQL. The column is `password_hash` instead of `password` so nobody can mistake it for a plain-text password.
 
-### file_metadata (migration V2)
+### file_metadata (migrations V2 and V4)
 | Column | Type | Constraints |
 |---|---|---|
 | id | UUID | PK, default `gen_random_uuid()` |
 | original_filename | VARCHAR(255) | NOT NULL, must not be blank. Display name only |
 | object_key | VARCHAR(512) | NOT NULL, UNIQUE. Server-generated key of the object in the bucket |
 | content_type | VARCHAR(255) | NOT NULL |
-| file_size | BIGINT | NOT NULL, CHECK >= 0 (bytes) |
-| sha256_hash | VARCHAR(64) | NOT NULL, CHECK lowercase hex of exactly 64 characters |
+| file_size | BIGINT | CHECK >= 0 (bytes). NULL only while `status` is `UPLOADING` (V4 made it nullable) |
+| sha256_hash | VARCHAR(64) | CHECK lowercase hex of exactly 64 characters. NULL only while `UPLOADING` |
+| status | VARCHAR(20) | NOT NULL, default `ACTIVE`, CHECK in (`UPLOADING`, `ACTIVE`, `DELETING`). Added in V4 |
 | owner_id | UUID | NOT NULL, FK to `users(id)`, ON DELETE RESTRICT |
 | created_at | TIMESTAMPTZ | NOT NULL, default `now()` |
 | updated_at | TIMESTAMPTZ | NOT NULL, default `now()` |
+
+**Status lifecycle (V4):** `UPLOADING` (row created before the bytes are stored) then `ACTIVE` (bytes stored, size and hash known) then, on delete, `DELETING` (invisible, removal in progress) and finally the row is removed. A CHECK constraint `ck_file_metadata_active_complete` makes the database itself refuse an `ACTIVE` row without size and hash. Only `ACTIVE` rows are ever returned to users. The cleanup job finds stuck rows through `idx_file_metadata_status_updated`.
 
 **No file content is stored in PostgreSQL.** The bytes live in the object storage bucket under `object_key`.
 
@@ -44,6 +47,7 @@ The table is called `users` because `USER` is a reserved word in PostgreSQL. The
 | `uq_file_metadata_object_key` (unique) | `file_metadata(object_key)` | one row per stored object |
 | `idx_file_metadata_owner_created` | `(owner_id, created_at DESC)` | list a user's files newest first. Also serves any lookup by owner |
 | `idx_file_metadata_owner_sha256` | `(owner_id, sha256_hash)` | duplicate detection within one user's files |
+| `idx_file_metadata_status_updated` | `(status, updated_at)` | cleanup job: old `UPLOADING` / `DELETING` rows |
 
 The foreign key column `owner_id` is covered by the first composite index, so no separate index is needed. PostgreSQL does not create indexes for foreign keys automatically.
 
@@ -83,9 +87,11 @@ The Phase 0 design had more than the current two tables. These come back through
 
 | Migration (planned) | Content | Phase |
 |---|---|---|
-| V4 | `file_metadata.status` (`ACTIVE`, `DELETED`) and `deleted_at`, for soft delete | File operations |
-| V5 | `folders` table and `file_metadata.folder_id` | Metadata and organization |
+| V5 | `folders` table and `file_metadata.folder_id` | Folders |
 | V6 | `users.storage_quota_bytes` (default 1 GB) | Usage and quota |
+| V7 | a `TRASHED` status and `deleted_at`, if trash/restore is added | Trash |
+
+**Done in Phase 4:** migration `V4__add_file_status.sql` added the `status` column described above. Phase 4 deletes are permanent (with the safe two-step removal), so the earlier idea of a soft-delete `DELETED` status moved to a possible later trash feature.
 
 **Done in Phase 3 instead of the planned roles tables:** migration `V3__add_user_role.sql` adds a single `users.role` column (`USER` or `ADMIN`). One role per user is all the application needs now. A separate `roles` / `user_roles` pair can replace it in a later migration if users ever need several roles at once. The role is stored as text, so reordering the Java enum can never change stored data.
 

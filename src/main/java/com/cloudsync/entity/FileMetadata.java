@@ -2,6 +2,8 @@ package com.cloudsync.entity;
 
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;
+import jakarta.persistence.EnumType;
+import jakarta.persistence.Enumerated;
 import jakarta.persistence.FetchType;
 import jakarta.persistence.GeneratedValue;
 import jakarta.persistence.GenerationType;
@@ -19,6 +21,10 @@ import org.hibernate.annotations.UpdateTimestamp;
  * Metadata of one stored file. Maps to the {@code file_metadata} table (see migration V2).
  *
  * <p>The file content is NOT stored here. It lives in object storage under {@link #getObjectKey()}.
+ *
+ * <p>A row is created with status UPLOADING (size and hash not known yet), becomes ACTIVE through
+ * {@link #markActive(long, String)} once the bytes are safely stored, and becomes DELETING through
+ * {@link #markDeleting()} when the owner deletes it. See {@link FileStatus}.
  */
 @Entity
 @Table(name = "file_metadata")
@@ -37,11 +43,17 @@ public class FileMetadata {
     @Column(name = "content_type", nullable = false, length = 255)
     private String contentType;
 
-    @Column(name = "file_size", nullable = false)
-    private long fileSize;
+    /** Null until the upload has finished. */
+    @Column(name = "file_size")
+    private Long fileSize;
 
-    @Column(name = "sha256_hash", nullable = false, length = 64)
+    /** Null until the upload has finished. Lowercase hex SHA-256. */
+    @Column(name = "sha256_hash", length = 64)
     private String sha256Hash;
+
+    @Enumerated(EnumType.STRING)
+    @Column(name = "status", nullable = false, length = 20)
+    private FileStatus status;
 
     /** Many files belong to one owner. LAZY means the user row is loaded only when accessed. */
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
@@ -60,14 +72,28 @@ public class FileMetadata {
     protected FileMetadata() {
     }
 
-    public FileMetadata(User owner, String originalFilename, String objectKey,
-                        String contentType, long fileSize, String sha256Hash) {
+    /** Starts a new file in status UPLOADING. Size and hash are filled in by {@link #markActive}. */
+    public FileMetadata(User owner, String originalFilename, String objectKey, String contentType) {
         this.owner = Objects.requireNonNull(owner, "owner");
         this.originalFilename = Objects.requireNonNull(originalFilename, "originalFilename");
         this.objectKey = Objects.requireNonNull(objectKey, "objectKey");
         this.contentType = Objects.requireNonNull(contentType, "contentType");
+        this.status = FileStatus.UPLOADING;
+    }
+
+    /** The bytes are stored: record the final size and hash and make the file visible. */
+    public void markActive(long fileSize, String sha256Hash) {
+        if (fileSize < 0) {
+            throw new IllegalArgumentException("fileSize must not be negative");
+        }
         this.fileSize = fileSize;
         this.sha256Hash = Objects.requireNonNull(sha256Hash, "sha256Hash");
+        this.status = FileStatus.ACTIVE;
+    }
+
+    /** The owner asked to delete this file. It disappears from all queries immediately. */
+    public void markDeleting() {
+        this.status = FileStatus.DELETING;
     }
 
     public UUID getId() {
@@ -90,12 +116,17 @@ public class FileMetadata {
         return contentType;
     }
 
-    public long getFileSize() {
+    /** Null while the file is still UPLOADING. */
+    public Long getFileSize() {
         return fileSize;
     }
 
     public String getSha256Hash() {
         return sha256Hash;
+    }
+
+    public FileStatus getStatus() {
+        return status;
     }
 
     public User getOwner() {
@@ -128,6 +159,6 @@ public class FileMetadata {
 
     @Override
     public String toString() {
-        return "FileMetadata[id=" + id + ", name=" + originalFilename + ", size=" + fileSize + "]";
+        return "FileMetadata[id=" + id + ", name=" + originalFilename + ", status=" + status + ", size=" + fileSize + "]";
     }
 }

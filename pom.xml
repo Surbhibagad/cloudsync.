@@ -104,6 +104,14 @@
             <version>5.5.1</version> <!-- same version the MinIO SDK was resolving -->
         </dependency>
 
+        <!-- API documentation: generates the OpenAPI document and Swagger UI from the controllers.
+             Version 3.x is the line built for Spring Boot 4 (2.x is for Boot 3). -->
+        <dependency>
+            <groupId>org.springdoc</groupId>
+            <artifactId>springdoc-openapi-starter-webmvc-ui</artifactId>
+            <version>3.2.1</version>
+        </dependency>
+
         <!-- JUnit 5, Mockito, AssertJ -->
         <dependency>
             <groupId>org.springframework.boot</groupId>

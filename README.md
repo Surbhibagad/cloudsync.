@@ -2,11 +2,11 @@
 
 A secure, multi-user cloud storage application. Users register, log in, and upload, organize, search, download, and delete files. File contents live in MinIO (S3-compatible object storage). Metadata lives in PostgreSQL. Access is protected with Spring Security and JWT.
 
-> **Status:** Phase 3 (authentication and security). Users can register and log in and receive a JWT, protected endpoints require it, and the application connects to PostgreSQL (schema managed by Flyway) and to S3-compatible object storage. File features are not implemented yet.
+> **Status:** Phase 4 (file management). Users can upload, download, list, search, filter, page, sort and delete their own files. Contents are streamed to MinIO, metadata is kept in PostgreSQL, and every endpoint is documented in Swagger UI at http://localhost:8080/swagger-ui.html. Folders, duplicates, quota and the frontend come in later phases.
 
 ## Features (planned)
 - Registration and login with BCrypt and JWT
-- Upload, download, soft delete, restore, and permanent delete
+- Upload, download and delete (done), trash and restore (later)
 - Folders, rename, move, and search with pagination
 - SHA-256 duplicate content detection
 - Streaming uploads for large files
@@ -15,7 +15,7 @@ A secure, multi-user cloud storage application. Users register, log in, and uplo
 - Docker Compose environment and GitHub Actions CI
 
 ## Tech stack
-Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, Flyway, PostgreSQL, MinIO Java SDK, Maven, JUnit 5, Mockito, HTML/CSS/JavaScript, Docker Compose, GitHub Actions. springdoc-openapi, JWT support and Testcontainers are added in later phases.
+Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, Flyway, PostgreSQL, MinIO Java SDK, Maven, JUnit 5, Mockito, HTML/CSS/JavaScript, Docker Compose, GitHub Actions. springdoc-openapi was added in Phase 4. Testcontainers is added in a later phase.
 
 ## Documentation
 | Document | Contents |
@@ -97,6 +97,28 @@ $login = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/auth/l
 Invoke-RestMethod -Uri http://localhost:8080/api/v1/auth/me -Headers @{ Authorization = "Bearer $($login.accessToken)" }
 ```
 
+### Try the file API
+
+**Swagger UI (easiest).** Open http://localhost:8080/swagger-ui.html, run `POST /api/v1/auth/register` and `POST /api/v1/auth/login` ("Try it out"), copy the `accessToken`, press **Authorize**, paste it, and then use the **Files** endpoints. For uploads, "Choose File" appears in the `POST /api/v1/files` form.
+
+**Smoke test (automatic).** Needs the app running, Docker up, and `curl.exe` (included with Windows 10/11):
+
+```powershell
+.\scripts\files-smoke-test.ps1              # add -SkipLargeTest to skip the 101 MB upload
+```
+
+**By hand (PowerShell).** Use `curl.exe` for uploads. Plain `curl` in PowerShell 5.1 is an alias of `Invoke-WebRequest` and does not support `-F`:
+
+```powershell
+$token = $login.accessToken
+curl.exe -H "Authorization: Bearer $token" -F "file=@C:\path\to\notes.txt" http://localhost:8080/api/v1/files
+Invoke-RestMethod -Uri "http://localhost:8080/api/v1/files?q=notes&sort=uploadedAt,desc" -Headers @{ Authorization = "Bearer $token" }
+curl.exe -H "Authorization: Bearer $token" -o downloaded.txt http://localhost:8080/api/v1/files/<id>/download
+curl.exe -X DELETE -H "Authorization: Bearer $token" http://localhost:8080/api/v1/files/<id>
+```
+
+For Postman: create a request, set Authorization to *Bearer Token*, and for uploads use Body, then *form-data*, a key named `file` with type *File*.
+
 Stop the application with `Ctrl+C`. Stop Docker with `docker compose down` (data is kept in volumes; `docker compose down -v` deletes it).
 
 The object storage web console is available at http://localhost:9001 (log in with `MINIO_ROOT_USER` and `MINIO_ROOT_PASSWORD`).
@@ -112,21 +134,21 @@ cloudsync/
 └── src/
     ├── main/java/com/cloudsync/
     │   ├── CloudSyncApplication.java
-    │   ├── config/         # ClockConfig, StorageProperties, MinioConfig, JwtConfig, JwtProperties, CorsProperties
-    │   ├── controller/     # HealthController, ConnectivityController, AuthController
-    │   ├── service/        # HealthService, ConnectivityService, AuthService
+    │   ├── config/         # ClockConfig, StorageProperties, MinioConfig, JwtConfig, JwtProperties, CorsProperties, UploadProperties, SchedulingConfig, OpenApiConfig
+    │   ├── controller/     # HealthController, ConnectivityController, AuthController, FileController
+    │   ├── service/        # HealthService, ConnectivityService, AuthService, FileService, StaleFileCleaner
     │   ├── repository/     # UserRepository, FileMetadataRepository
     │   ├── entity/         # User, FileMetadata, Role
     │   ├── dto/            # request and response records (Register/Login/User/Token/Error ...)
     │   ├── security/       # SecurityConfig, TokenService, CurrentUser, JSON 401/403 handlers
     │   ├── exception/      # custom exceptions, GlobalExceptionHandler (completed in Phase 10)
-    │   ├── storage/        # BucketInitializer
-    │   └── util/
+    │   ├── storage/        # StorageService, MinioStorageService, DigestingInputStream, BucketInitializer
+    │   └── util/           # FilenameSanitizer, FileTypePolicy
     ├── main/resources/
     │   ├── application.yml
-    │   └── db/migration/   # V1 users, V2 file_metadata, V3 user role (Flyway)
+    │   └── db/migration/   # V1 users, V2 file_metadata, V3 user role, V4 file status (Flyway)
     ├── test/java/com/cloudsync/   # unit tests and security tests
-    └── scripts/auth-smoke-test.ps1   # end-to-end check against the running app
+    └── scripts/            # auth-smoke-test.ps1, files-smoke-test.ps1 (end-to-end checks against the running app)
 ```
 
 ## Roadmap and progress
@@ -135,14 +157,14 @@ cloudsync/
 - [x] Phase 1: Spring Boot scaffold, health endpoint, PostgreSQL in Docker Compose
 - [x] Phase 2: Database and object storage: Flyway migrations, entities, repositories, MinIO connectivity
 - [x] Phase 3: Authentication and security: registration, login, BCrypt, JWT, authorization, CORS
-- [ ] Phase 4: Storage service layer (upload and download streaming; the client and bucket setup are already done in Phase 2)
-- [ ] Phase 5: Upload, download, delete, list with authorization
-- [ ] Phase 6: Metadata, folders, search, pagination
+- [x] Phase 4: File management: storage layer, upload, download, delete, list, metadata, search, filter, pagination, sorting, failure recovery, Swagger. This covers the earlier Phases 4 and 5 and the search and pagination part of Phase 6
+- [ ] Phase 5: Folders (rename, move) and trash/restore if wanted
+- [ ] Phase 6: (merged into Phase 4)
 - [ ] Phase 7: Duplicate detection (SHA-256)
 - [ ] Phase 8: Large file uploads
 - [ ] Phase 9: Storage usage and quota
 - [ ] Phase 10: Error handling and logging
-- [ ] Phase 11: Swagger / OpenAPI
+- [ ] Phase 11: Swagger / OpenAPI polish (basic documentation for every endpoint is already part of Phase 4)
 - [ ] Phase 12: Unit and integration testing
 - [ ] Phase 13: Frontend
 - [ ] Phase 14: Full Docker deployment

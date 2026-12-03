@@ -160,6 +160,8 @@ class AuthServiceTest {
     @Test
     void currentUserReturnsTheProfileWithoutAnyPasswordData() {
         UUID id = UUID.randomUUID();
+        // Build the user BEFORE stubbing: creating it calls the spied encoder, and calling a mock
+        // while another stubbing is half-finished makes Mockito throw UnfinishedStubbingException.
         User user = userWithPassword(id, PASSWORD);
         when(users.findById(id)).thenReturn(Optional.of(user));
 

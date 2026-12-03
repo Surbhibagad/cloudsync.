@@ -1,6 +1,7 @@
 # CloudSync – Planned REST API
 
-**Status:** v0.2. Authentication, health and connectivity endpoints are implemented (Phase 3). File, folder and usage endpoints are still planned.
+**Status:** v0.3. Authentication, health, connectivity (Phase 3) and file management (Phase 4) are implemented. Trash and restore, folders, duplicates and usage are still planned.
+**Interactive docs:** Swagger UI at `http://localhost:8080/swagger-ui.html`, OpenAPI JSON at `/v3/api-docs`.
 **Base path:** `/api/v1`  **Format:** JSON (except uploads and downloads)
 **Auth:** `Authorization: Bearer <JWT>` on everything except register, login, and health. See [SECURITY.md](SECURITY.md) for how it works.
 
@@ -29,7 +30,14 @@ Every error, whether from validation, business rules or the security filters, ha
 | 401 | `AUTHENTICATION_FAILED` | Wrong email or password at login |
 | 401 | `UNAUTHORIZED` | No token, or the token is invalid, expired, forged or from another issuer. Response header: `WWW-Authenticate: Bearer` |
 | 403 | `FORBIDDEN` | Authenticated, but the role does not allow it |
+| 404 | `NOT_FOUND` | The file does not exist **or belongs to another user** (same answer on purpose), or the URL does not exist |
+| 405 | `METHOD_NOT_ALLOWED` | The URL exists but not for this HTTP method. Response header `Allow` lists the valid ones |
 | 409 | `EMAIL_ALREADY_REGISTERED` | Registration with an email that already has an account |
+| 413 | `FILE_TOO_LARGE` | The file is larger than the maximum (default 100 MB) |
+| 415 | `UNSUPPORTED_FILE_TYPE` | Extension not on the allowlist, or the content does not match the extension |
+| 415 | `UNSUPPORTED_MEDIA_TYPE` | Wrong request `Content-Type` (for example JSON sent to the upload endpoint) |
+| 500 | `INTERNAL_ERROR` | Unexpected server error. Details are only in the server log |
+| 503 | `STORAGE_UNAVAILABLE` | Object storage is down. An upload that fails this way leaves nothing behind |
 
 ### Status codes
 200 OK, 201 Created, 204 No Content, 400 validation error, 401 unauthenticated, 403 forbidden, 404 not found (also for other users' resources), 409 conflict, 413 payload too large, 415 unsupported type, 422 quota exceeded, 500 internal error.
@@ -38,7 +46,7 @@ Every error, whether from validation, business rules or the security filters, ha
 Browsers may call the API only from the origins listed in `CORS_ALLOWED_ORIGINS` (exact origins, no wildcards). Allowed methods: GET, POST, PATCH, DELETE, OPTIONS. Allowed request headers: `Authorization`, `Content-Type`. Cookies are not used.
 
 ### Pagination
-`?page=0&size=20&sort=uploadedAt,desc`. Responses include `content`, `page`, `size`, `totalElements`, `totalPages`.
+`?page=0&size=20&sort=uploadedAt,desc`. `page` is zero-based, `size` is 1 to 100 (default 20). Responses have the shape `{content, page, size, totalElements, totalPages}`.
 
 ## 2. Authentication
 
@@ -100,18 +108,57 @@ Header: `Authorization: Bearer <accessToken>`. Response `200`: the same user obj
 
 ## 3. Files
 
-| Method | Path | Description |
-|---|---|---|
-| POST | `/files` | Upload (multipart: `file`, optional `folderId`). Response includes a `duplicate` flag. |
-| GET | `/files` | List and search. Query: `q`, `folderId`, `contentType`, `from`, `to`, `status`, plus paging and sort |
-| GET | `/files/{id}` | File metadata |
-| GET | `/files/{id}/download` | Stream file content (`Content-Disposition: attachment`) |
-| PATCH | `/files/{id}` | Rename or move (`originalFilename`, `folderId`) |
-| DELETE | `/files/{id}` | Soft delete (move to trash) |
-| POST | `/files/{id}/restore` | Restore from trash |
-| DELETE | `/files/{id}/permanent` | Permanently delete (removes object from MinIO) |
-| GET | `/files/trash` | List deleted files |
-| GET | `/files/duplicates` | Groups of the user's files that share a SHA-256 |
+**Status: upload, list/search, metadata, download and delete are implemented in Phase 4.** Trash, restore, rename/move and duplicates are planned.
+
+All endpoints need `Authorization: Bearer <token>`. They only ever see the caller's own files. A file id that belongs to someone else gives the same `404` as one that does not exist.
+
+| Method | Path | Success | Description |
+|---|---|---|---|
+| POST | `/files` | 201 | Upload (multipart/form-data, part named `file`) |
+| GET | `/files` | 200 | List, search, filter, page and sort the caller's files |
+| GET | `/files/{id}` | 200 | One file's metadata |
+| GET | `/files/{id}/download` | 200 | Stream the content as an attachment |
+| DELETE | `/files/{id}` | 204 | Delete |
+| PATCH | `/files/{id}` | | Planned: rename or move |
+| POST | `/files/{id}/restore`, GET `/files/trash`, DELETE `/files/{id}/permanent` | | Planned: trash |
+| GET | `/files/duplicates` | | Planned: groups sharing a SHA-256 |
+
+### POST /files
+```powershell
+curl.exe -H "Authorization: Bearer $token" -F "file=@C:\path\to\report.pdf" http://localhost:8080/api/v1/files
+```
+Response `201` with a `Location: /api/v1/files/{id}` header and the file metadata (see below).
+
+Rules enforced by the server:
+- Maximum size `MAX_FILE_SIZE` (default 100 MB): `413 FILE_TOO_LARGE`.
+- Empty file, missing `file` part, or an unusable name: `400`.
+- **Allowed types (allowlist):** `txt, md, csv, json, pdf, png, jpg, jpeg, gif, webp, zip, docx, xlsx, pptx`. Anything else, including HTML, SVG, scripts and executables: `415 UNSUPPORTED_FILE_TYPE`.
+- The first bytes of the file must match the extension (a text file renamed `photo.png` is refused).
+- The stored `contentType` comes from the extension. The `Content-Type` sent by the client is ignored.
+- The file name is reduced to its last path segment and cleaned (`../../a.txt` is stored as `a.txt`). It is a display name only. The storage key is generated by the server and contains nothing from the client.
+
+### GET /files
+All parameters are optional and combine with AND.
+
+| Parameter | Meaning |
+|---|---|
+| `q` | File name contains this text, case-insensitive (at most 100 characters). `%` and `_` match literally |
+| `contentType` | Exact (`application/pdf`) or a family (`image/*`) |
+| `minSize`, `maxSize` | Size in bytes |
+| `from`, `to` | Uploaded at or after / before, ISO-8601 in UTC, for example `2026-12-01T00:00:00Z` |
+| `page`, `size` | Zero-based page, 1 to 100 per page (default 0 and 20) |
+| `sort` | `field,asc` or `field,desc`. Fields: `uploadedAt` (default, `desc`), `originalFilename`, `sizeBytes`, `contentType`. Other fields give `400` |
+
+Example: `GET /files?q=report&contentType=application/pdf&sort=sizeBytes,desc&page=0&size=10`
+
+### GET /files/{id}/download
+Headers: `Content-Disposition: attachment; filename*=UTF-8''...`, `Content-Type`, `Content-Length`, `X-Content-Type-Options: nosniff`. A non-UUID id gives `400`. A missing or foreign file gives a JSON `404`.
+
+### DELETE /files/{id}
+`204`. The file is invisible immediately. If object storage is briefly unavailable, removal of the stored bytes is finished by a background job, and the user still sees success.
+
+### Failure handling between database and storage
+An upload first records the file as `UPLOADING`, then streams the bytes to MinIO, then marks it `ACTIVE`. If anything fails in between, the object and the record are removed. If even that fails (for example a crash), a background job removes records stuck in `UPLOADING` for more than 1 hour and finishes interrupted deletes (`DELETING`). Users never see non-`ACTIVE` files. Details in [ARCHITECTURE.md](ARCHITECTURE.md).
 
 ## 4. Folders
 
@@ -134,17 +181,18 @@ Header: `Authorization: Bearer <accessToken>`. Response `200`: the same user obj
 | Method | Path | Auth | Description |
 |---|---|---|---|
 | GET | `/actuator/health` | No | Liveness and readiness |
-| GET | `/swagger-ui.html` | No (dev) | Swagger UI |
-| GET | `/v3/api-docs` | No (dev) | OpenAPI JSON |
+| GET | `/swagger-ui.html` | No | Swagger UI (implemented). Use the Authorize button with the token from login. Hide it in production with `SWAGGER_ENABLED=false` |
+| GET | `/v3/api-docs` | No | OpenAPI JSON (implemented) |
 
-## 7. Example payloads (planned)
+## 7. Example payloads
 
-File metadata:
+File metadata (implemented). `sha256` is the lowercase hex SHA-256 of the content. The internal storage key and the owner id are never returned:
 ```json
 {
-  "id": "uuid", "originalFilename": "report.pdf", "contentType": "application/pdf",
-  "sizeBytes": 2097152, "sha256": "…", "status": "ACTIVE",
-  "folderId": null, "uploadedAt": "2026-12-01T09:00:00Z"
+  "id": "6f1c2a9e-0d44-4b52-9f4a-1d6a4e0b7c11", "originalFilename": "report.pdf",
+  "contentType": "application/pdf", "sizeBytes": 2097152,
+  "sha256": "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
+  "uploadedAt": "2026-12-03T09:00:00Z"
 }
 ```
 

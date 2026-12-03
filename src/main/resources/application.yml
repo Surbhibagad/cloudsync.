@@ -15,6 +15,15 @@ spring:
       maximum-pool-size: 10
       connection-timeout: 5000
 
+  servlet:
+    multipart:
+      # Spring rejects an upload above these limits before any of our code runs (HTTP 413).
+      # The same limit is checked again in FileService with a friendlier message.
+      max-file-size: ${cloudsync.upload.max-file-size}
+      max-request-size: 110MB
+      # Uploads above 1 MB are spooled to a temporary file on disk instead of being held in memory.
+      file-size-threshold: 1MB
+
   jpa:
     open-in-view: false          # do not keep a DB session open while rendering responses
     hibernate:
@@ -32,6 +41,14 @@ cloudsync:
     access-key: ${MINIO_ROOT_USER}
     secret-key: ${MINIO_ROOT_PASSWORD}
     bucket: ${MINIO_BUCKET:cloudsync-files}
+  upload:
+    max-file-size: ${MAX_FILE_SIZE:100MB}
+    # An UPLOADING record older than this is treated as abandoned and removed by the cleanup job.
+    # It must be longer than the slowest legitimate upload.
+    stale-upload-after: PT1H
+    # A DELETING record older than this is retried by the cleanup job.
+    stale-delete-after: PT2M
+    cleanup-interval: PT10M
   security:
     jwt:
       # Base64-encoded, at least 32 bytes. No default on purpose: without it the app refuses to start.
@@ -41,6 +58,16 @@ cloudsync:
   cors:
     # Exact origins of the frontend (comma-separated). Wildcards are rejected at startup.
     allowed-origins: ${CORS_ALLOWED_ORIGINS:http://localhost:5500,http://127.0.0.1:5500,http://localhost:3000}
+
+springdoc:
+  # Swagger UI at /swagger-ui.html and the OpenAPI document at /v3/api-docs.
+  # Set SWAGGER_ENABLED=false in production to hide the documentation.
+  api-docs:
+    enabled: ${SWAGGER_ENABLED:true}
+  swagger-ui:
+    enabled: ${SWAGGER_ENABLED:true}
+    operations-sorter: method
+    tags-sorter: alpha
 
 server:
   port: 8080
