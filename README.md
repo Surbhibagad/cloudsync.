@@ -2,7 +2,7 @@
 
 A secure, multi-user cloud storage application. Users register, log in, and upload, organize, search, download, and delete files. File contents live in MinIO (S3-compatible object storage). Metadata lives in PostgreSQL. Access is protected with Spring Security and JWT.
 
-> **Status:** Phase 4 (file management). Users can upload, download, list, search, filter, page, sort and delete their own files. Contents are streamed to MinIO, metadata is kept in PostgreSQL, and every endpoint is documented in Swagger UI at http://localhost:8080/swagger-ui.html. Folders, duplicates, quota and the frontend come in later phases.
+> **Status:** Phase 5 (advanced storage). On top of file management: streaming upload of large files (up to 1 GB), SHA-256 duplicate detection per user, storage quotas, a usage report, and a reconciliation job that removes orphaned objects. Users can upload, download, list, search, filter, page, sort and delete their own files. Contents are streamed to MinIO, metadata is kept in PostgreSQL, and every endpoint is documented in Swagger UI at http://localhost:8080/swagger-ui.html. Folders and the frontend come in later phases.
 
 ## Features (planned)
 - Registration and login with BCrypt and JWT
@@ -105,6 +105,18 @@ Invoke-RestMethod -Uri http://localhost:8080/api/v1/auth/me -Headers @{ Authoriz
 
 ```powershell
 .\scripts\files-smoke-test.ps1              # add -SkipLargeTest to skip the 101 MB upload
+
+# Phase 5: duplicates, quota, concurrency, 150 MB streaming upload, storage outage, reconciliation.
+# It stops and restarts the MinIO container (skip with -SkipOutageTest) and edits quotas through docker exec.
+powershell -ExecutionPolicy Bypass -File .\scripts\storage-smoke-test.ps1
+```
+
+Large file by hand (streaming endpoint, up to 1 GB, `Content-Length` required):
+
+```powershell
+curl.exe -X POST -H "Authorization: Bearer $token" -H "Content-Type: application/octet-stream" -T C:\path\to\backup.zip "http://localhost:8080/api/v1/files/stream?filename=backup.zip"
+curl.exe -H "Authorization: Bearer $token" http://localhost:8080/api/v1/usage
+curl.exe -H "Authorization: Bearer $token" http://localhost:8080/api/v1/files/duplicates
 ```
 
 **By hand (PowerShell).** Use `curl.exe` for uploads. Plain `curl` in PowerShell 5.1 is an alias of `Invoke-WebRequest` and does not support `-F`:
@@ -148,7 +160,7 @@ cloudsync/
     │   ├── application.yml
     │   └── db/migration/   # V1 users, V2 file_metadata, V3 user role, V4 file status (Flyway)
     ├── test/java/com/cloudsync/   # unit tests and security tests
-    └── scripts/            # auth-smoke-test.ps1, files-smoke-test.ps1 (end-to-end checks against the running app)
+    └── scripts/            # auth-smoke-test.ps1, files-smoke-test.ps1, storage-smoke-test.ps1 (end-to-end checks against the running app)
 ```
 
 ## Roadmap and progress
@@ -157,12 +169,10 @@ cloudsync/
 - [x] Phase 1: Spring Boot scaffold, health endpoint, PostgreSQL in Docker Compose
 - [x] Phase 2: Database and object storage: Flyway migrations, entities, repositories, MinIO connectivity
 - [x] Phase 3: Authentication and security: registration, login, BCrypt, JWT, authorization, CORS
-- [x] Phase 4: File management: storage layer, upload, download, delete, list, metadata, search, filter, pagination, sorting, failure recovery, Swagger. This covers the earlier Phases 4 and 5 and the search and pagination part of Phase 6
-- [ ] Phase 5: Folders (rename, move) and trash/restore if wanted
+- [x] Phase 4: File management: storage layer, upload, download, delete, list, metadata, search, filter, pagination, sorting, failure recovery, Swagger (code delivered, verified). This covers the earlier Phases 4 and 5 and the search and pagination part of Phase 6
+- [ ] Phase 5 (advanced storage): SHA-256 hashing, duplicate detection, streaming upload of large files, metadata search, quotas, usage report, reconciliation of orphaned objects (code delivered, awaiting verification). Covers the old Phases 7, 8 and 9
+- [ ] Folders (rename, move) and trash/restore if wanted
 - [ ] Phase 6: (merged into Phase 4)
-- [ ] Phase 7: Duplicate detection (SHA-256)
-- [ ] Phase 8: Large file uploads
-- [ ] Phase 9: Storage usage and quota
 - [ ] Phase 10: Error handling and logging
 - [ ] Phase 11: Swagger / OpenAPI polish (basic documentation for every endpoint is already part of Phase 4)
 - [ ] Phase 12: Unit and integration testing

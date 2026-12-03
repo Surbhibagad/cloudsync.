@@ -19,11 +19,14 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.cloudsync.config.ClockConfig;
 import com.cloudsync.config.JwtConfig;
+import com.cloudsync.dto.DuplicateGroup;
 import com.cloudsync.dto.FileResponse;
 import com.cloudsync.dto.FileSearchRequest;
 import com.cloudsync.dto.PageResponse;
+import com.cloudsync.dto.UploadResponse;
 import com.cloudsync.entity.Role;
 import com.cloudsync.exception.FileTooLargeException;
+import com.cloudsync.exception.QuotaExceededException;
 import com.cloudsync.exception.ResourceNotFoundException;
 import com.cloudsync.exception.StorageException;
 import com.cloudsync.exception.UnsupportedFileTypeException;
@@ -34,6 +37,7 @@ import com.cloudsync.security.TokenService;
 import com.cloudsync.service.FileDownload;
 import com.cloudsync.service.FileService;
 import java.io.ByteArrayInputStream;
+import java.io.InputStream;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
 import java.util.List;
@@ -89,6 +93,10 @@ class FileControllerTest {
         return new FileResponse(fileId, "notes.txt", "text/plain", 11, "a".repeat(64), Instant.parse("2026-12-02T10:00:00Z"));
     }
 
+    private UploadResponse sampleUpload(UUID duplicateOf) {
+        return UploadResponse.of(sample(), duplicateOf);
+    }
+
     private static MockMultipartFile filePart() {
         return new MockMultipartFile("file", "notes.txt", "text/plain", "hello world".getBytes(StandardCharsets.UTF_8));
     }
@@ -112,7 +120,7 @@ class FileControllerTest {
 
     @Test
     void uploadReturns201WithALocationHeaderAndTheMetadata() throws Exception {
-        when(fileService.upload(eq(userId), any(MultipartFile.class))).thenReturn(sample());
+        when(fileService.upload(eq(userId), any(MultipartFile.class))).thenReturn(sampleUpload(null));
 
         mockMvc.perform(multipart(FILES).file(filePart()).header(HttpHeaders.AUTHORIZATION, bearer()))
                 .andExpect(status().isCreated())
@@ -127,7 +135,7 @@ class FileControllerTest {
     @Test
     void theOwnerIsAlwaysTheTokenUserEvenIfTheRequestClaimsAnotherId() throws Exception {
         UUID someoneElse = UUID.randomUUID();
-        when(fileService.upload(eq(userId), any(MultipartFile.class))).thenReturn(sample());
+        when(fileService.upload(eq(userId), any(MultipartFile.class))).thenReturn(sampleUpload(null));
 
         mockMvc.perform(multipart(FILES).file(filePart())
                         .param("ownerId", someoneElse.toString())
@@ -333,6 +341,97 @@ class FileControllerTest {
         mockMvc.perform(get(FILES).header(HttpHeaders.AUTHORIZATION, bearer()).param("from", "yesterday"))
                 .andExpect(status().isBadRequest())
                 .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(fileService);
+    }
+
+    // ================= duplicates, quota, streaming =================
+
+    @Test
+    void theUploadResponseTellsTheClientAboutADuplicate() throws Exception {
+        UUID older = UUID.randomUUID();
+        when(fileService.upload(eq(userId), any(MultipartFile.class))).thenReturn(sampleUpload(older));
+
+        mockMvc.perform(multipart(FILES).file(filePart()).header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.duplicate").value(true))
+                .andExpect(jsonPath("$.duplicateOf").value(older.toString()))
+                .andExpect(jsonPath("$.id").value(fileId.toString()));
+    }
+
+    @Test
+    void anUploadOverTheQuotaIsAnswered422() throws Exception {
+        when(fileService.upload(eq(userId), any(MultipartFile.class)))
+                .thenThrow(new QuotaExceededException("Storage quota exceeded: the file is 5 bytes but only 0 bytes are available"));
+
+        mockMvc.perform(multipart(FILES).file(filePart()).header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isUnprocessableEntity())
+                .andExpect(jsonPath("$.error.code").value("QUOTA_EXCEEDED"));
+    }
+
+    @Test
+    void theDuplicatesEndpointReturnsTheCallersGroups() throws Exception {
+        when(fileService.listDuplicates(userId)).thenReturn(List.of(
+                new DuplicateGroup("c".repeat(64), 100, 2, 100, List.of(sample(), sample()))));
+
+        mockMvc.perform(get(FILES + "/duplicates").header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$[0].fileCount").value(2))
+                .andExpect(jsonPath("$[0].wastedBytes").value(100))
+                .andExpect(jsonPath("$[0].files.length()").value(2));
+    }
+
+    @Test
+    void theDuplicatesPathIsNotMistakenForAFileId() throws Exception {
+        when(fileService.listDuplicates(userId)).thenReturn(List.of());
+
+        mockMvc.perform(get(FILES + "/duplicates").header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isOk());
+
+        verify(fileService, never()).getMetadata(any(), any());
+    }
+
+    @Test
+    void aStreamedUploadPassesTheRawBodyTheDeclaredLengthAndTheTokenUser() throws Exception {
+        byte[] body = "raw file content".getBytes(StandardCharsets.UTF_8);
+        when(fileService.uploadStream(eq(userId), eq("backup.txt"), eq((long) body.length), any(InputStream.class)))
+                .thenReturn(sampleUpload(null));
+
+        mockMvc.perform(post(FILES + "/stream").param("filename", "backup.txt")
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM).content(body)
+                        .header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isCreated())
+                .andExpect(header().string(HttpHeaders.LOCATION, "/api/v1/files/" + fileId))
+                .andExpect(jsonPath("$.duplicate").value(false));
+
+        verify(fileService).uploadStream(eq(userId), eq("backup.txt"), eq((long) body.length), any(InputStream.class));
+    }
+
+    @Test
+    void aStreamedUploadNeedsAFilename() throws Exception {
+        mockMvc.perform(post(FILES + "/stream").contentType(MediaType.APPLICATION_OCTET_STREAM)
+                        .content(new byte[] {1, 2, 3}).header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.error.code").value("INVALID_REQUEST"));
+
+        verifyNoInteractions(fileService);
+    }
+
+    @Test
+    void aStreamedUploadWithoutATokenIsRejected() throws Exception {
+        mockMvc.perform(post(FILES + "/stream").param("filename", "a.txt")
+                        .contentType(MediaType.APPLICATION_OCTET_STREAM).content(new byte[] {1}))
+                .andExpect(status().isUnauthorized());
+
+        verifyNoInteractions(fileService);
+    }
+
+    @Test
+    void aStreamedUploadMustNotBeSentAsJson() throws Exception {
+        mockMvc.perform(post(FILES + "/stream").param("filename", "a.txt")
+                        .contentType(MediaType.APPLICATION_JSON).content("{}")
+                        .header(HttpHeaders.AUTHORIZATION, bearer()))
+                .andExpect(status().isUnsupportedMediaType());
 
         verifyNoInteractions(fileService);
     }

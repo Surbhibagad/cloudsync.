@@ -1,29 +1,35 @@
 package com.cloudsync.service;
 
 import com.cloudsync.config.UploadProperties;
+import com.cloudsync.dto.DuplicateGroup;
 import com.cloudsync.dto.FileResponse;
 import com.cloudsync.dto.FileSearchRequest;
 import com.cloudsync.dto.PageResponse;
+import com.cloudsync.dto.UploadResponse;
 import com.cloudsync.entity.FileMetadata;
 import com.cloudsync.entity.FileStatus;
-import com.cloudsync.entity.User;
-import com.cloudsync.exception.AuthenticationFailedException;
 import com.cloudsync.exception.FileTooLargeException;
 import com.cloudsync.exception.InvalidRequestException;
 import com.cloudsync.exception.ResourceNotFoundException;
 import com.cloudsync.exception.StorageException;
+import com.cloudsync.exception.StorageObjectMissingException;
 import com.cloudsync.repository.FileMetadataRepository;
 import com.cloudsync.repository.FileSpecifications;
-import com.cloudsync.repository.UserRepository;
 import com.cloudsync.storage.DigestingInputStream;
 import com.cloudsync.storage.StorageService;
 import com.cloudsync.util.FileTypePolicy;
 import com.cloudsync.util.FilenameSanitizer;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.SequenceInputStream;
 import java.io.UncheckedIOException;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Optional;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -48,16 +54,23 @@ import org.springframework.web.multipart.MultipartFile;
  * steps are ordered so that a failure at any point can be repaired:
  *
  * <pre>
- *  UPLOAD                                      DELETE
- *  1. save row   status=UPLOADING  (commit)    1. save row   status=DELETING  (commit)  file is now invisible
- *  2. stream bytes to storage                  2. remove object from storage
- *  3. save row   status=ACTIVE     (commit)    3. remove row
- *  on any failure: remove object, remove row   on failure: leave the row, the cleaner finishes it
+ *  UPLOAD                                              DELETE
+ *  1. reserve: lock user, check quota, save row        1. save row   status=DELETING  (commit)  file is now invisible
+ *     status=UPLOADING (one transaction, see           2. remove object from storage
+ *     UploadReservationService)                        3. remove row
+ *  2. stream bytes to storage, hashing on the way      on failure: leave the row, the cleaner finishes it
+ *  3. save row   status=ACTIVE, size, hash (commit)
+ *  on failure: remove object and row. If that fails too, mark the row DELETING so the quota is
+ *  freed at once and the cleaner finishes the job.
  * </pre>
  *
  * Rule that makes recovery possible: <b>an object in storage always has a database row.</b> The row
  * is created before the object and removed after it. So a crash can leave a stale UPLOADING or
- * DELETING row (found and fixed by {@link StaleFileCleaner}) but never an object nobody knows about.
+ * DELETING row (found and fixed by {@link StaleFileCleaner}), and the reconciliation job
+ * ({@link StorageReconciler}) catches the rare object that lost its row anyway.
+ *
+ * <p><b>Duplicates</b> are advisory and always limited to the caller's own files. Nothing is shared
+ * between users: another user's identical file is never compared, counted or revealed.
  */
 @Service
 public class FileService {
@@ -76,57 +89,101 @@ public class FileService {
             "sizeBytes", "fileSize",
             "contentType", "contentType");
 
+    /** Upper limit of duplicate groups returned in one call. */
+    private static final int MAX_DUPLICATE_GROUPS = 100;
+
     private final FileMetadataRepository files;
-    private final UserRepository users;
+    private final UploadReservationService reservations;
     private final StorageService storage;
     private final UploadProperties properties;
 
-    public FileService(FileMetadataRepository files, UserRepository users,
+    public FileService(FileMetadataRepository files, UploadReservationService reservations,
                        StorageService storage, UploadProperties properties) {
         this.files = files;
-        this.users = users;
+        this.reservations = reservations;
         this.storage = storage;
         this.properties = properties;
     }
 
     // ------------------------------------------------------------------ upload
 
-    public FileResponse upload(UUID ownerId, MultipartFile upload) {
-        // ---- validate everything that can be validated before touching the database or storage
+    /** Multipart form upload (limit {@code max-file-size}). */
+    public UploadResponse upload(UUID ownerId, MultipartFile upload) {
         if (upload == null || upload.isEmpty()) {
             throw new InvalidRequestException("The file is empty");
         }
         long size = upload.getSize();
-        long maxBytes = properties.maxFileSize().toBytes();
-        if (size > maxBytes) {
-            throw new FileTooLargeException("The file is larger than the maximum of " + properties.maxFileSize().toMegabytes() + " MB");
+        if (size > properties.maxFileSize().toBytes()) {
+            throw new FileTooLargeException("The file is larger than the maximum of "
+                    + properties.maxFileSize().toMegabytes() + " MB");
         }
         String filename = FilenameSanitizer.sanitize(upload.getOriginalFilename());
         String extension = FileTypePolicy.extensionOf(filename);
         String contentType = FileTypePolicy.contentTypeFor(filename);   // throws 415 if not allowed
         verifyContentMatchesExtension(upload, extension);
 
-        User owner = users.findById(ownerId)
-                .orElseThrow(() -> new AuthenticationFailedException("Authentication required"));
+        try {
+            return ingest(ownerId, filename, contentType, size, upload.getInputStream());
+        } catch (IOException e) {
+            throw new UncheckedIOException("The uploaded file could not be read", e);
+        }
+    }
 
-        // ---- the object key is generated here and contains nothing the client sent
+    /**
+     * Streaming upload for large files (limit {@code max-stream-size}). The body is passed straight
+     * from the request to storage: no temporary file and no buffering of the whole file. The MinIO
+     * client splits it into parts and uploads them as an S3 multipart upload.
+     *
+     * @param size the exact body length, taken from the Content-Length header
+     */
+    public UploadResponse uploadStream(UUID ownerId, String rawFilename, long size, InputStream body) {
+        if (size <= 0) {
+            throw new InvalidRequestException("The file is empty");
+        }
+        if (size > properties.maxStreamSize().toBytes()) {
+            throw new FileTooLargeException("The file is larger than the maximum of "
+                    + properties.maxStreamSize().toMegabytes() + " MB");
+        }
+        String filename = FilenameSanitizer.sanitize(rawFilename);
+        String extension = FileTypePolicy.extensionOf(filename);
+        String contentType = FileTypePolicy.contentTypeFor(filename);
+
+        try {
+            // A request body can be read only once, so the first bytes are read for the content check
+            // and then put back in front of the rest.
+            byte[] header = body.readNBytes(FileTypePolicy.HEADER_BYTES);
+            FileTypePolicy.verifyContent(extension, header, header.length);
+            InputStream whole = new SequenceInputStream(new ByteArrayInputStream(header), body);
+            return ingest(ownerId, filename, contentType, size, whole);
+        } catch (IOException e) {
+            throw new InvalidRequestException("The upload could not be read");
+        }
+    }
+
+    /** The upload protocol shared by both endpoints. Takes ownership of (and closes) {@code content}. */
+    private UploadResponse ingest(UUID ownerId, String filename, String contentType, long size, InputStream content) {
+        // The object key is generated here and contains nothing the client sent.
         String objectKey = ownerId + "/" + UUID.randomUUID();
 
-        // ---- step 1: the row exists (UPLOADING) before any byte is stored
-        FileMetadata pending = files.save(new FileMetadata(owner, filename, objectKey, contentType));
+        // Step 1: quota check and row (UPLOADING) in one atomic transaction. No byte is stored yet.
+        FileMetadata pending;
+        try {
+            pending = reservations.reserve(ownerId, filename, objectKey, contentType, size);
+        } catch (RuntimeException e) {
+            closeQuietly(content);
+            throw e;
+        }
 
-        try (InputStream raw = upload.getInputStream();
-             DigestingInputStream hashing = new DigestingInputStream(raw)) {
-            // ---- step 2: stream to storage while the SHA-256 is computed
+        FileMetadata saved;
+        try (DigestingInputStream hashing = new DigestingInputStream(content)) {
+            // Step 2: stream to storage while the SHA-256 is computed
             storage.store(objectKey, hashing, size, contentType);
             if (hashing.bytesRead() != size) {
                 throw new StorageException("The upload was incomplete", null);
             }
-            // ---- step 3: now the file becomes visible
+            // Step 3: now the file becomes visible
             pending.markActive(size, hashing.sha256Hex());
-            FileMetadata saved = files.save(pending);
-            log.info("File uploaded (id={}, bytes={})", saved.getId(), size);
-            return FileResponse.from(saved);
+            saved = files.save(pending);
         } catch (IOException e) {
             abandon(pending);
             throw new StorageException("The upload could not be read", e);
@@ -134,15 +191,52 @@ public class FileService {
             abandon(pending);
             throw e;
         }
+
+        log.info("File uploaded (id={}, bytes={})", saved.getId(), size);
+        // Outside the try block on purpose: a failure of this advisory lookup must never undo an upload.
+        return UploadResponse.of(FileResponse.from(saved), findDuplicateOf(ownerId, saved));
     }
 
-    /** Removes everything a failed upload left behind. If even that fails, the cleaner will do it later. */
+    /**
+     * Removes everything a failed upload left behind. If that fails too (storage is down), the row is
+     * marked DELETING: it is invisible, it no longer counts against the quota, and the cleanup job
+     * keeps retrying the removal. Only if even that fails (the database is down as well) does the row
+     * stay UPLOADING, to be removed by the cleanup job after the stale-upload timeout.
+     */
     private void abandon(FileMetadata pending) {
         try {
             storage.delete(pending.getObjectKey());   // object first, then the row (see class comment)
             files.delete(pending);
         } catch (RuntimeException cleanupFailure) {
-            log.warn("Could not clean up failed upload {}; the cleanup job will retry", pending.getId(), cleanupFailure);
+            log.warn("Could not clean up failed upload {}; handing it to the cleanup job", pending.getId(), cleanupFailure);
+            try {
+                pending.markDeleting();
+                files.save(pending);
+            } catch (RuntimeException markFailure) {
+                log.warn("Could not mark failed upload {} for cleanup either; the stale-upload timeout will remove it",
+                        pending.getId(), markFailure);
+            }
+        }
+    }
+
+    /** The oldest other active file of the SAME owner with identical content. Never fails the caller. */
+    private UUID findDuplicateOf(UUID ownerId, FileMetadata saved) {
+        try {
+            return files.findFirstByOwnerIdAndSha256HashAndStatusAndIdNotOrderByCreatedAtAsc(
+                            ownerId, saved.getSha256Hash(), FileStatus.ACTIVE, saved.getId())
+                    .map(FileMetadata::getId)
+                    .orElse(null);
+        } catch (RuntimeException e) {
+            log.warn("Duplicate lookup failed for file {}; reporting no duplicate", saved.getId(), e);
+            return null;
+        }
+    }
+
+    private static void closeQuietly(InputStream stream) {
+        try {
+            stream.close();
+        } catch (IOException ignored) {
+            // nothing useful can be done
         }
     }
 
@@ -164,7 +258,15 @@ public class FileService {
     /** Ownership is checked BEFORE the storage is touched. The caller must close the returned stream. */
     public FileDownload download(UUID ownerId, UUID fileId) {
         FileMetadata file = findActiveOwned(ownerId, fileId);
-        InputStream content = storage.open(file.getObjectKey());
+        InputStream content;
+        try {
+            content = storage.open(file.getObjectKey());
+        } catch (StorageObjectMissingException e) {
+            // Either the file was deleted a moment ago (harmless race) or the object was lost
+            // (an integrity problem). The log line lets an operator tell the second case apart.
+            log.error("Storage has no object for active file {}", file.getId(), e);
+            throw new ResourceNotFoundException("File not found");
+        }
         return new FileDownload(file.getOriginalFilename(), file.getContentType(), file.getFileSize(), content);
     }
 
@@ -249,6 +351,32 @@ public class FileService {
             order = order.ignoreCase();
         }
         return Sort.by(order, Sort.Order.asc("id"));
+    }
+
+    // ------------------------------------------------------------------ duplicates
+
+    /**
+     * Groups of the caller's OWN files with identical content, most repeated first (at most 100
+     * groups). Both queries are restricted to the owner id, so another user's files can never appear.
+     */
+    public List<DuplicateGroup> listDuplicates(UUID ownerId) {
+        List<String> hashes = files.findDuplicateHashes(ownerId, FileStatus.ACTIVE, PageRequest.of(0, MAX_DUPLICATE_GROUPS));
+        if (hashes.isEmpty()) {
+            return List.of();
+        }
+        Map<String, List<FileResponse>> byHash = new LinkedHashMap<>();
+        hashes.forEach(hash -> byHash.put(hash, new ArrayList<>()));
+        for (FileMetadata file : files.findByOwnerIdAndStatusAndSha256HashInOrderByCreatedAtAsc(ownerId, FileStatus.ACTIVE, hashes)) {
+            byHash.get(file.getSha256Hash()).add(FileResponse.from(file));
+        }
+        List<DuplicateGroup> groups = new ArrayList<>();
+        byHash.forEach((hash, members) -> {
+            if (members.size() > 1) {
+                long size = members.get(0).sizeBytes();
+                groups.add(new DuplicateGroup(hash, size, members.size(), size * (members.size() - 1), members));
+            }
+        });
+        return groups;
     }
 
     // ------------------------------------------------------------------ delete

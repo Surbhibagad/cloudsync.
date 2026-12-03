@@ -39,6 +39,8 @@ public class GlobalExceptionHandler {
 
     /** 413 written as a number: the enum constant for it was renamed between Spring versions. */
     private static final HttpStatusCode PAYLOAD_TOO_LARGE = HttpStatusCode.valueOf(413);
+    /** 422 as a number for the same reason. */
+    private static final HttpStatusCode UNPROCESSABLE = HttpStatusCode.valueOf(422);
 
     private final Clock clock;
 
@@ -112,6 +114,12 @@ public class GlobalExceptionHandler {
     @ExceptionHandler(FileTooLargeException.class)
     public ResponseEntity<ErrorResponse> handleFileTooLarge(FileTooLargeException ex) {
         return build(PAYLOAD_TOO_LARGE, "FILE_TOO_LARGE", ex.getMessage(), List.of());
+    }
+
+    /** The user's quota is full. Message lists the file size and the bytes still available (the user's own numbers). */
+    @ExceptionHandler(QuotaExceededException.class)
+    public ResponseEntity<ErrorResponse> handleQuota(QuotaExceededException ex) {
+        return build(UNPROCESSABLE, "QUOTA_EXCEEDED", ex.getMessage(), List.of());
     }
 
     /** Raised by Spring itself, before our code runs, when the multipart size limit in application.yml is exceeded. */

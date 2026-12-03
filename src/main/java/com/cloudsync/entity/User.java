@@ -25,6 +25,9 @@ import org.hibernate.annotations.UpdateTimestamp;
 @Table(name = "users")
 public class User {
 
+    /** 1 GiB. Must equal the DEFAULT of users.storage_quota_bytes in migration V5. */
+    public static final long DEFAULT_QUOTA_BYTES = 1_073_741_824L;
+
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;
@@ -42,6 +45,10 @@ public class User {
     @Enumerated(EnumType.STRING)
     @Column(name = "role", nullable = false, length = 20)
     private Role role;
+
+    /** How many bytes of files this user may store. Changed by an administrator, never by the user. */
+    @Column(name = "storage_quota_bytes", nullable = false)
+    private long storageQuotaBytes = DEFAULT_QUOTA_BYTES;
 
     @CreationTimestamp
     @Column(name = "created_at", nullable = false, updatable = false)
@@ -98,6 +105,10 @@ public class User {
 
     public Role getRole() {
         return role;
+    }
+
+    public long getStorageQuotaBytes() {
+        return storageQuotaBytes;
     }
 
     public Instant getCreatedAt() {

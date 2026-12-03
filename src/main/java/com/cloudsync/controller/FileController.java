@@ -1,9 +1,12 @@
 package com.cloudsync.controller;
 
+import com.cloudsync.dto.DuplicateGroup;
 import com.cloudsync.dto.ErrorResponse;
 import com.cloudsync.dto.FileResponse;
 import com.cloudsync.dto.FileSearchRequest;
 import com.cloudsync.dto.PageResponse;
+import com.cloudsync.dto.UploadResponse;
+import com.cloudsync.exception.InvalidRequestException;
 import com.cloudsync.exception.StorageException;
 import com.cloudsync.security.CurrentUser;
 import com.cloudsync.service.FileDownload;
@@ -16,12 +19,14 @@ import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.responses.ApiResponses;
 import io.swagger.v3.oas.annotations.security.SecurityRequirement;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.io.InputStream;
 import java.net.URI;
 import java.nio.charset.StandardCharsets;
 import java.time.Instant;
+import java.util.List;
 import java.util.UUID;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -68,9 +73,13 @@ public class FileController {
     @Operation(summary = "Upload a file",
             description = "multipart/form-data with one part named 'file'. The size limit and the allowed "
                     + "file types are checked by the server. The stored content type is decided by the server, "
-                    + "not taken from the request.")
+                    + "not taken from the request. The response says whether you already have a file with "
+                    + "identical content (duplicate / duplicateOf). Duplicates are allowed. Limit for this "
+                    + "endpoint: 100 MB. Use POST /files/stream for larger files.")
     @ApiResponses({
             @ApiResponse(responseCode = "201", description = "Stored. The Location header points to the new file"),
+            @ApiResponse(responseCode = "422", description = "The file does not fit in the user's storage quota",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "400", description = "No file, empty file or invalid file name",
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
             @ApiResponse(responseCode = "413", description = "File larger than the maximum",
@@ -81,10 +90,54 @@ public class FileController {
                     content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
     })
     @PostMapping(consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
-    public ResponseEntity<FileResponse> upload(@RequestPart("file") MultipartFile file,
-                                               @Parameter(hidden = true) Authentication authentication) {
-        FileResponse created = fileService.upload(CurrentUser.id(authentication), file);
+    public ResponseEntity<UploadResponse> upload(@RequestPart("file") MultipartFile file,
+                                                 @Parameter(hidden = true) Authentication authentication) {
+        UploadResponse created = fileService.upload(CurrentUser.id(authentication), file);
         return ResponseEntity.created(URI.create("/api/v1/files/" + created.id())).body(created);
+    }
+
+    @Operation(summary = "Upload a large file as a raw stream",
+            description = "The request body IS the file (Content-Type application/octet-stream) and the name goes in "
+                    + "the 'filename' query parameter. The body is streamed straight to storage, which uploads it "
+                    + "as an S3 multipart upload. Nothing is buffered in memory or on disk. A Content-Length header is "
+                    + "required (chunked transfer encoding is not supported). Limit: 1 GB by default. All other "
+                    + "rules (type allowlist, quota, duplicates, cleanup after failures) are the same as for POST /files.")
+    @io.swagger.v3.oas.annotations.parameters.RequestBody(content = @Content(
+            mediaType = "application/octet-stream", schema = @Schema(type = "string", format = "binary")))
+    @ApiResponses({
+            @ApiResponse(responseCode = "201", description = "Stored. The Location header points to the new file"),
+            @ApiResponse(responseCode = "400", description = "Missing filename, empty body, or no Content-Length",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "413", description = "File larger than the stream limit",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "415", description = "File type not allowed, or content does not match the extension",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "422", description = "The file does not fit in the user's storage quota",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class))),
+            @ApiResponse(responseCode = "503", description = "Object storage unavailable. Nothing was kept",
+                    content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
+    })
+    @PostMapping(path = "/stream", consumes = MediaType.APPLICATION_OCTET_STREAM_VALUE)
+    public ResponseEntity<UploadResponse> uploadStream(
+            @Parameter(description = "Name of the file, for example backup.zip", required = true)
+            @RequestParam("filename") String filename,
+            HttpServletRequest request,
+            @Parameter(hidden = true) Authentication authentication) throws IOException {
+        long length = request.getContentLengthLong();
+        if (length < 0) {
+            throw new InvalidRequestException("A Content-Length header is required (chunked transfer is not supported)");
+        }
+        UploadResponse created = fileService.uploadStream(
+                CurrentUser.id(authentication), filename, length, request.getInputStream());
+        return ResponseEntity.created(URI.create("/api/v1/files/" + created.id())).body(created);
+    }
+
+    @Operation(summary = "List groups of duplicate files",
+            description = "Groups of YOUR files with identical content (same SHA-256), most repeated first, at most 100 groups. "
+                    + "Only your own files are compared. Each group reports the space wasted by the extra copies.")
+    @GetMapping("/duplicates")
+    public List<DuplicateGroup> duplicates(@Parameter(hidden = true) Authentication authentication) {
+        return fileService.listDuplicates(CurrentUser.id(authentication));
     }
 
     @Operation(summary = "List and search the caller's files",

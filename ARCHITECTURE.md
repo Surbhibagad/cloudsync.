@@ -74,6 +74,79 @@ Client -> POST /api/v1/files (multipart, JWT)
   -> Response DTO
 ```
 
+## 5b. Phase 5: advanced storage
+
+### Upload with reservation (both endpoints)
+```
+FileController -> FileService.upload / uploadStream
+  validate name, type, size, magic number (header bytes read, then re-attached)
+  UploadReservationService.reserve        <-- one SHORT transaction
+      SELECT user FOR UPDATE              (serialises this user's reservations)
+      sum UPLOADING + ACTIVE bytes
+      if used + declared > quota -> 422, nothing written
+      INSERT file row (UPLOADING, file_size = declared)
+  StorageService.store(stream)            <-- NO transaction, may take minutes
+      DigestingInputStream computes SHA-256 and counts bytes while MinIO reads
+  bytes counted == declared?  ACTIVE + real size + hash
+  on any failure: delete object, delete row (abandon)
+  after success, outside the try: look for a duplicate (advisory)
+```
+`UploadReservationService` is its own bean because Spring applies `@Transactional` through a proxy, and a method called from inside the same class bypasses it. `FileService` itself has **no** transaction on purpose: a database transaction (and its pooled connection) must never stay open while a slow network transfer runs.
+
+### Why a row lock and not a counter or a serializable transaction
+Check-then-insert is a race: two requests both read "400 MB free" and both insert 300 MB. Options: (a) a `used_bytes` counter updated with `UPDATE ... WHERE used + :n <= quota` (atomic, but a second source of truth that drifts after crashes and needs repair), (b) SERIALIZABLE isolation (correct, but throws serialization failures that must be retried), (c) lock the user's row. Option (c) was chosen: the truth stays derived from the rows themselves, nothing drifts, and the lock only serialises one user's reservations. The cost is that a single user's reservations are sequential. Reservations are milliseconds long, so this is not a practical limit.
+
+### Compensation (what undoes what)
+| Failure | What happens | What the user sees |
+|---|---|---|
+| Quota exceeded | nothing was written | 422 |
+| Storage down or stream broken | partial object removed, row deleted, quota freed at once | 503 / 400 |
+| Storage cleanup itself fails | row marked `DELETING` (invisible, not counted), cleanup job retries | 503 |
+| Even that update fails (database also down) | row stays `UPLOADING`; the stale-upload job removes it after 1 hour. **The quota stays reserved until then** | 503 |
+| Fewer bytes than announced arrive | object and row removed | 400 |
+| Process crash mid-upload | row `UPLOADING` and maybe a partial object; stale job removes both | nothing |
+| Crash after storing, before the row turns `ACTIVE` | same as above (the object has a row, so reconciliation does not touch it) | nothing |
+
+The invariant from Phase 4 still holds: **an object in storage always has a database row** (the row is written first and removed last). The reverse, a row without an object, is possible only after outside interference such as someone deleting from MinIO directly.
+
+### Hashing
+SHA-256 is computed by `DigestingInputStream`, a wrapper that updates a `MessageDigest` with every chunk MinIO's client reads and counts the bytes. Memory use is independent of the file size. The multipart form endpoint is limited to 100 MB because Tomcat writes the whole form to a temporary file first; the streaming endpoint has no such copy.
+
+### Large files: why streaming and not chunk sessions
+Options: (a) client-driven chunk sessions (initiate, upload parts, complete: like S3's own protocol, resumable), (b) one streamed request. (a) needs a sessions table, part tracking, expiry, and a client that can slice files. (b) reuses everything already built, and MinIO's SDK splits the stream into S3 multipart parts internally (the SDK is called with an unknown part size, so it buffers one part of 5 MiB or more at a time). The price of (b): **no resume**; a network failure at 90 % restarts at 0 %. For a portfolio-sized system with a 1 GB cap this is the better trade-off; (a) is the documented upgrade path.
+
+### Duplicate detection
+Scope is always **one owner**: every query includes `owner_id`. The hash is never compared across users, so one user can never learn that another holds the same file (which would otherwise be a confirmation-of-file attack). Consequence: no cross-user deduplication of stored bytes, which would save space but needs reference counting and leaks existence through timing and quota effects.
+Duplicates are **allowed and flagged** rather than refused: users do keep deliberate copies, and refusing would need the hash before the upload is accepted, which is impossible for a streamed body. Detection runs after activation and never fails the upload. It is advisory: two identical uploads finishing at the same instant can both report "not a duplicate". `GET /files/duplicates` always gives the exact picture.
+
+### Metadata search
+`GET /files` combines optional filters (name contains, content type or family, size range, date range) with the JPA Criteria API (bind parameters only, so no SQL injection). Name search is `LIKE '%text%'` on `lower(name)`, which cannot use a normal B-tree index; it is always restricted by `owner_id` first, so it scans one user's rows only. A trigram index (`pg_trgm`) is the upgrade if a user could own millions of files.
+
+### Reconciliation: orphaned MinIO objects
+An **orphan** is an object with no database row. It appears after crashes between "object stored" and "row removed", and after manual database edits. `StorageReconciler` (daily, and `POST /admin/reconcile`) lists the bucket lazily (no full list in memory), checks keys against the database in batches of 500 with one `IN` query each, and deletes orphans only if **all** safeguards pass:
+1. **Grace period** (1 hour): an object younger than that is never deleted. This protects uploads whose row is being written or committed.
+2. **Re-check right before deletion**: `existsByObjectKey` is asked again for each orphan, closing the window in which a record appeared during the scan.
+3. **Any record, in any status, protects the object.** Only "no row at all" counts as an orphan (`UPLOADING` and `DELETING` rows belong to the other cleanup job).
+4. **Cap per run** (100 deletions) bounds the damage of any bug.
+5. **Circuit breaker**: with at least 10 objects, if more than 50 % look orphaned, nothing is deleted and `deletionBlocked` is reported. That pattern means "the database is the wrong one or was restored from backup", not "lots of orphans".
+6. **Dry-run mode** (`RECONCILE_DELETE_ORPHANS=false`) reports without deleting.
+7. **Rows without an object are reported, never deleted.** A missing object could be a storage outage; destroying the user's record is irreversible. The report count is approximate.
+Cost is O(number of objects) per run, which is fine for thousands and a reason to index by prefix or use bucket inventory reports at millions.
+
+### Error handling
+`StorageService` failures become `StorageException` (503, generic message; the cause is logged, never returned). A missing object is the separate `StorageObjectMissingException`: downloading such a file gives 404 and an error log (it signals data loss, which operators must see), not a 503 that would suggest retrying.
+
+### Trade-offs and limitations
+- Quota is reserved from the *declared* size. A client that declares 1 GB and stops sending holds 1 GB of quota until the failure is detected (immediately if the connection drops, up to 1 hour in the worst case).
+- Quota is enforced per user, not per request rate: someone can still start many large uploads in parallel up to their quota; there is no rate limiting yet.
+- Streaming uploads are not resumable. Part size is chosen by the SDK.
+- The duplicate flag can miss simultaneous identical uploads.
+- No cross-user deduplication (deliberate, for privacy).
+- Reconciliation depends on clocks agreeing between the application and MinIO (`lastModified` comes from MinIO); the 1-hour grace is the margin.
+- A delete that races a download can cut the download short; the file was deleted, so that is acceptable.
+- Quotas are changed with SQL; there is no admin API yet.
+- Everything here was verified with unit tests and the smoke script against real Docker services, not with load tests.
+
 ## 6. Security architecture
 
 - BCrypt password hashing.
@@ -133,6 +206,8 @@ Added in Phase 2: Flyway migrations, `User` and `FileMetadata` entities and repo
 Added in Phase 3 (details in [SECURITY.md](SECURITY.md)): registration and login, BCrypt password hashing, JWT access tokens (HS256, signed and verified with Spring Security's own JWT support), the Bearer-token filter, URL authorization rules with USER and ADMIN roles, an explicit CORS allow-list, and one JSON error format for every failure, including those raised inside the security filters.
 
 Request path for a protected call: `CorsFilter` -> `BearerTokenAuthenticationFilter` (verifies the JWT, builds the authentication from the `sub` and `roles` claims) -> authorization rules -> controller -> service. The caller's id is always read from the verified token through `CurrentUser`, never from request input.
+
+Added in Phase 5 (advanced storage): see section 5b. New classes: `UploadReservationService`, `UsageService`, `StorageReconciler`, `UsageController`, `AdminController`, `StoredObject`, `ReconcileProperties`, `QuotaExceededException`, `StorageObjectMissingException`, and the DTOs `UploadResponse`, `UsageResponse`, `UsageByType`, `DuplicateGroup`, `ReconciliationReport`.
 
 Added in Phase 4 (file management):
 

@@ -33,7 +33,7 @@ class StaleFileCleanerTest {
     private final FileMetadataRepository files = mock(FileMetadataRepository.class);
     private final StorageService storage = mock(StorageService.class);
     private final UploadProperties properties = new UploadProperties(
-            DataSize.ofMegabytes(100), Duration.ofHours(1), Duration.ofMinutes(2), Duration.ofMinutes(10));
+            DataSize.ofMegabytes(100), DataSize.ofGigabytes(1), Duration.ofHours(1), Duration.ofMinutes(2), Duration.ofMinutes(10));
     private final Clock clock = Clock.fixed(NOW, ZoneOffset.UTC);
 
     private final StaleFileCleaner cleaner = new StaleFileCleaner(files, storage, properties, clock);

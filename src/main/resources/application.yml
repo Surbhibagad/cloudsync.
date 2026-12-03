@@ -43,12 +43,23 @@ cloudsync:
     bucket: ${MINIO_BUCKET:cloudsync-files}
   upload:
     max-file-size: ${MAX_FILE_SIZE:100MB}
+    # Limit of POST /api/v1/files/stream, which sends the raw body straight to storage without a temp file.
+    max-stream-size: ${MAX_STREAM_FILE_SIZE:1GB}
     # An UPLOADING record older than this is treated as abandoned and removed by the cleanup job.
     # It must be longer than the slowest legitimate upload.
     stale-upload-after: PT1H
     # A DELETING record older than this is retried by the cleanup job.
     stale-delete-after: PT2M
     cleanup-interval: PT10M
+  reconcile:
+    # Finds objects in storage that have no database record ("orphans") and removes them.
+    enabled: ${RECONCILE_ENABLED:true}
+    # false = only report, never delete
+    delete-orphans: ${RECONCILE_DELETE_ORPHANS:true}
+    # Objects newer than this are never touched, whatever the database says
+    orphan-grace: ${RECONCILE_ORPHAN_GRACE:PT1H}
+    interval: PT24H
+    max-deletions-per-run: 100
   security:
     jwt:
       # Base64-encoded, at least 32 bytes. No default on purpose: without it the app refuses to start.

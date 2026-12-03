@@ -43,7 +43,7 @@ public class FileMetadata {
     @Column(name = "content_type", nullable = false, length = 255)
     private String contentType;
 
-    /** Null until the upload has finished. */
+    /** While UPLOADING: the declared size (a reservation). After markActive: the real size. */
     @Column(name = "file_size")
     private Long fileSize;
 
@@ -81,6 +81,18 @@ public class FileMetadata {
         this.status = FileStatus.UPLOADING;
     }
 
+    /**
+     * Starts a new file in status UPLOADING and reserves {@code declaredSize} bytes of the owner's quota.
+     * The size is provisional until {@link #markActive}.
+     */
+    public FileMetadata(User owner, String originalFilename, String objectKey, String contentType, long declaredSize) {
+        this(owner, originalFilename, objectKey, contentType);
+        if (declaredSize < 0) {
+            throw new IllegalArgumentException("declaredSize must not be negative");
+        }
+        this.fileSize = declaredSize;
+    }
+
     /** The bytes are stored: record the final size and hash and make the file visible. */
     public void markActive(long fileSize, String sha256Hash) {
         if (fileSize < 0) {
@@ -116,7 +128,7 @@ public class FileMetadata {
         return contentType;
     }
 
-    /** Null while the file is still UPLOADING. */
+    /** While UPLOADING this is the declared size (a reservation). */
     public Long getFileSize() {
         return fileSize;
     }

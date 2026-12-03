@@ -140,6 +140,21 @@ CSRF protection is switched off. It defends against browsers attaching cookies a
 | Orphaned or half-written data after a failure | Status protocol and cleanup job (see ARCHITECTURE.md) |
 | API documentation exposing internals | Swagger only lists endpoints, no data. Switch it off with `SWAGGER_ENABLED=false` in production |
 
+## 8c. Storage security (Phase 5)
+
+| Concern | Measure |
+|---|---|
+| Learning that someone else has a file (duplicate detection) | Every hash lookup includes the caller's `owner_id`. Hashes are never compared across users and never returned for other users' files |
+| Filling the disk | Per-user quota (default 1 GiB) reserved atomically before any byte is stored; per-request size caps (100 MB form, 1 GB stream) |
+| Concurrent uploads to beat the quota | Reservation under a row lock; verified by a parallel-upload test |
+| Spoofed `Content-Length` | Bytes are counted while streaming; a mismatch rolls the upload back |
+| Streaming content type confusion | Same allowlist and magic-number check as the form upload; always served as an attachment with `nosniff` |
+| Admin endpoint | `/api/v1/admin/**` needs the ADMIN role (checked in the security chain, tested for USER, ADMIN and anonymous) |
+| Destructive cleanup bugs | Grace period, re-check, cap, circuit breaker and dry-run mode (see ARCHITECTURE.md) |
+| Information leaks in errors | Storage errors are generic; causes are only logged |
+
+Remaining risks: no rate limiting, so a user can still hold connections open with slow uploads; quota stays reserved by an upload for as long as it is open; admin role is granted by SQL only.
+
 ## 9. Known limitations (not yet addressed)
 
 These are real gaps. They are listed so they are decisions, not surprises.

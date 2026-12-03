@@ -2,6 +2,7 @@ package com.cloudsync.storage;
 
 import com.cloudsync.exception.StorageException;
 import java.io.InputStream;
+import java.util.function.Consumer;
 
 /**
  * The application's view of "where file bytes live". Business code depends on this interface, never
@@ -21,9 +22,20 @@ public interface StorageService {
      */
     void store(String objectKey, InputStream content, long size, String contentType);
 
-    /** Opens the stored bytes for reading. The CALLER MUST CLOSE the returned stream. */
+    /**
+     * Opens the stored bytes for reading. The CALLER MUST CLOSE the returned stream.
+     *
+     * @throws com.cloudsync.exception.StorageObjectMissingException if storage has no such object
+     */
     InputStream open(String objectKey);
 
     /** Removes the object. Idempotent: deleting an object that does not exist is not an error. */
     void delete(String objectKey);
+
+    /**
+     * Calls {@code consumer} once for every object in the bucket, in storage order. The listing is
+     * fetched lazily page by page, so a very large bucket is never held in memory. Used only by the
+     * reconciliation job.
+     */
+    void forEachObject(Consumer<StoredObject> consumer);
 }

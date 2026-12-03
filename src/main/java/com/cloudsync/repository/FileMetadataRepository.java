@@ -1,13 +1,18 @@
 package com.cloudsync.repository;
 
+import com.cloudsync.dto.UsageByType;
 import com.cloudsync.entity.FileMetadata;
 import com.cloudsync.entity.FileStatus;
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 import java.util.UUID;
+import org.springframework.data.domain.Pageable;
 import org.springframework.data.jpa.repository.JpaRepository;
 import org.springframework.data.jpa.repository.JpaSpecificationExecutor;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
 
 /**
  * Database access for file metadata.
@@ -30,6 +35,48 @@ public interface FileMetadataRepository
 
     /** For the cleanup job: the oldest rows stuck in a status since before {@code cutoff}, 100 at a time. */
     List<FileMetadata> findTop100ByStatusAndUpdatedAtBeforeOrderByUpdatedAtAsc(FileStatus status, Instant cutoff);
+
+    // ------------------------------------------------------------------ quota and usage
+
+    /**
+     * Total bytes of one owner's files in the given statuses. For the quota check the statuses are
+     * UPLOADING (space reserved by uploads in progress) and ACTIVE. Returns 0 when there are none.
+     */
+    @Query("select coalesce(sum(f.fileSize), 0L) from FileMetadata f "
+            + "where f.owner.id = :ownerId and f.status in :statuses")
+    Long sumBytes(@Param("ownerId") UUID ownerId, @Param("statuses") Collection<FileStatus> statuses);
+
+    long countByOwnerIdAndStatus(UUID ownerId, FileStatus status);
+
+    /** Per content type: how many files and how many bytes, biggest first. */
+    @Query("select new com.cloudsync.dto.UsageByType(f.contentType, count(f), coalesce(sum(f.fileSize), 0L)) "
+            + "from FileMetadata f where f.owner.id = :ownerId and f.status = :status "
+            + "group by f.contentType order by sum(f.fileSize) desc, f.contentType")
+    List<UsageByType> usageByContentType(@Param("ownerId") UUID ownerId, @Param("status") FileStatus status);
+
+    // ------------------------------------------------------------------ duplicates (always within ONE owner)
+
+    /** The oldest OTHER active file of the same owner with the same content, if any. */
+    Optional<FileMetadata> findFirstByOwnerIdAndSha256HashAndStatusAndIdNotOrderByCreatedAtAsc(
+            UUID ownerId, String sha256Hash, FileStatus status, UUID excludedId);
+
+    /** Hashes that occur more than once among one owner's files, most repeated first. */
+    @Query("select f.sha256Hash from FileMetadata f where f.owner.id = :ownerId and f.status = :status "
+            + "group by f.sha256Hash having count(f) > 1 order by count(f) desc, f.sha256Hash")
+    List<String> findDuplicateHashes(@Param("ownerId") UUID ownerId, @Param("status") FileStatus status,
+                                     Pageable pageable);
+
+    List<FileMetadata> findByOwnerIdAndStatusAndSha256HashInOrderByCreatedAtAsc(
+            UUID ownerId, FileStatus status, Collection<String> hashes);
+
+    // ------------------------------------------------------------------ reconciliation
+
+    /** Which of these object keys have a record? One query per batch of keys. */
+    List<FileMetadata> findByObjectKeyIn(Collection<String> objectKeys);
+
+    boolean existsByObjectKey(String objectKey);
+
+    long countByStatus(FileStatus status);
 
     // The three methods below came from Phase 2. They ignore the status, so user-facing code must
     // NOT use them (a half-uploaded or half-deleted file would leak through). Kept for later phases

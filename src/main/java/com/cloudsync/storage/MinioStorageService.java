@@ -2,11 +2,17 @@ package com.cloudsync.storage;
 
 import com.cloudsync.config.StorageProperties;
 import com.cloudsync.exception.StorageException;
+import com.cloudsync.exception.StorageObjectMissingException;
 import io.minio.GetObjectArgs;
+import io.minio.ListObjectsArgs;
 import io.minio.MinioClient;
 import io.minio.PutObjectArgs;
 import io.minio.RemoveObjectArgs;
+import io.minio.Result;
+import io.minio.errors.ErrorResponseException;
+import io.minio.messages.Item;
 import java.io.InputStream;
+import java.util.function.Consumer;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
@@ -55,6 +61,13 @@ public class MinioStorageService implements StorageService {
     public InputStream open(String objectKey) {
         try {
             return client.getObject(GetObjectArgs.builder().bucket(bucket).object(objectKey).build());
+        } catch (ErrorResponseException e) {
+            // "No such object" is a different situation from "storage is down", so it gets its own type.
+            if (isMissingObject(e)) {
+                throw new StorageObjectMissingException("The stored file content is missing", e);
+            }
+            log.error("Opening object failed (key={})", objectKey, e);
+            throw new StorageException("File storage is temporarily unavailable", e);
         } catch (Exception e) {
             log.error("Opening object failed (key={})", objectKey, e);
             throw new StorageException("File storage is temporarily unavailable", e);
@@ -70,5 +83,30 @@ public class MinioStorageService implements StorageService {
             log.error("Removing object failed (key={})", objectKey, e);
             throw new StorageException("File storage is temporarily unavailable", e);
         }
+    }
+
+    @Override
+    public void forEachObject(Consumer<StoredObject> consumer) {
+        Iterable<Result<Item>> results = client.listObjects(
+                ListObjectsArgs.builder().bucket(bucket).recursive(true).build());
+        try {
+            for (Result<Item> result : results) {
+                Item item = result.get();
+                if (item.isDir() || item.lastModified() == null) {
+                    continue;
+                }
+                consumer.accept(new StoredObject(item.objectName(), item.lastModified().toInstant()));
+            }
+        } catch (RuntimeException e) {
+            throw e;   // problems raised by the consumer must not be mistaken for storage failures
+        } catch (Exception e) {
+            log.error("Listing objects failed", e);
+            throw new StorageException("File storage is temporarily unavailable", e);
+        }
+    }
+
+    private static boolean isMissingObject(ErrorResponseException e) {
+        String code = e.errorResponse().code();
+        return "NoSuchKey".equals(code) || "NoSuchObject".equals(code);
     }
 }
