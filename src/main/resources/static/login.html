@@ -1,0 +1,56 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>Sign in - CloudSync</title>
+  <link rel="icon" href="favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="css/app.css">
+</head>
+<body>
+  <div class="auth">
+    <section class="auth-side" aria-label="About CloudSync">
+      <a class="brand" href="login.html"><svg class="icon brand-mark" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M7 18a4 4 0 0 1-.5-7.97A6 6 0 0 1 18 9a4.5 4.5 0 0 1-.5 9z"/><path d="M12 17v-6m0 0-2.5 2.5M12 11l2.5 2.5"/></svg>CloudSync</a>
+      <div>
+        <h2>Your files, stored privately and ready when you need them.</h2>
+        <ul class="auth-points">
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4.5 4.5L19 7"/></svg><span>Only you can see your files. Other accounts never learn they exist.</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4.5 4.5L19 7"/></svg><span>Upload files up to 1 GB and watch the progress as they go.</span></li>
+          <li><svg class="icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m5 12 4.5 4.5L19 7"/></svg><span>Find copies you uploaded twice and see how much space they use.</span></li>
+        </ul>
+      </div>
+      <p>Portfolio project built with Spring Boot, PostgreSQL and MinIO.</p>
+    </section>
+    <main class="auth-main" id="main">
+      <div class="auth-card">
+        <div>
+          <h1>Sign in</h1>
+          <p class="page-sub">Welcome back. Enter your details to open your files.</p>
+        </div>
+        <div id="notice" aria-live="polite"></div>
+        <form class="form" id="login-form" novalidate>
+          <div id="form-error" aria-live="assertive"></div>
+          <div class="field">
+            <label class="label" for="email">Email</label>
+            <input class="input" id="email" name="email" type="email" autocomplete="username" required maxlength="255" aria-describedby="email-error">
+            <p class="field-error" id="email-error" hidden></p>
+          </div>
+          <div class="field">
+            <label class="label" for="password">Password</label>
+            <div class="input-group">
+              <input class="input" id="password" name="password" type="password" autocomplete="current-password" required maxlength="100" aria-describedby="password-error">
+              <button class="btn btn-ghost btn-sm" type="button" id="toggle-password" aria-controls="password" aria-pressed="false">Show</button>
+            </div>
+            <p class="field-error" id="password-error" hidden></p>
+          </div>
+          <button class="btn btn-primary btn-block" type="submit" id="submit">Sign in</button>
+        </form>
+        <p class="auth-foot">New to CloudSync? <a href="register.html">Create an account</a></p>
+      </div>
+    </main>
+  </div>
+  <noscript><p>CloudSync needs JavaScript. Turn it on in your browser and reload this page.</p></noscript>
+  <script type="module" src="js/login.js"></script>
+</body>
+</html>

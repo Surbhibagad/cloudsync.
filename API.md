@@ -30,6 +30,7 @@ Every error, whether from validation, business rules or the security filters, ha
 | 401 | `AUTHENTICATION_FAILED` | Wrong email or password at login |
 | 401 | `UNAUTHORIZED` | No token, or the token is invalid, expired, forged or from another issuer. Response header: `WWW-Authenticate: Bearer` |
 | 403 | `FORBIDDEN` | Authenticated, but the role does not allow it |
+| 403 | `CSRF_REJECTED` | A state-changing request authenticated only by the session cookie is missing the header `X-Requested-With: CloudSync` |
 | 404 | `NOT_FOUND` | The file does not exist **or belongs to another user** (same answer on purpose), or the URL does not exist |
 | 405 | `METHOD_NOT_ALLOWED` | The URL exists but not for this HTTP method. Response header `Allow` lists the valid ones |
 | 409 | `EMAIL_ALREADY_REGISTERED` | Registration with an email that already has an account |
@@ -97,13 +98,23 @@ A wrong password and an unknown email give the identical response, so the API ca
 { "accessToken": "<jwt>", "tokenType": "Bearer", "expiresInSeconds": 3600 }
 ```
 
+**Two ways to authenticate afterwards.** The same login response also sets a cookie:
+```
+Set-Cookie: cloudsync_session=<jwt>; Max-Age=3600; Path=/api; HttpOnly; SameSite=Strict   (+ Secure when COOKIE_SECURE=true)
+```
+- **Scripts, curl, Swagger:** send `Authorization: Bearer <accessToken>`.
+- **The browser frontend:** sends the cookie automatically (same origin) and never reads the token. State-changing requests (POST, PUT, PATCH, DELETE) that use only the cookie must also send `X-Requested-With: CloudSync`, otherwise `403 CSRF_REJECTED`. Requests with an `Authorization` header need no such header. If both are sent, the header wins.
+
+### POST /auth/logout
+Public (works even with an expired or invalid cookie). Answers `204` and clears the cookie (`Set-Cookie: cloudsync_session=; Max-Age=0; ...`). The token itself stays valid until it expires (see SECURITY.md).
+
 ### GET /auth/me
 Header: `Authorization: Bearer <accessToken>`. Response `200`: the same user object as registration. `401 UNAUTHORIZED` for a missing, invalid or expired token.
 
 ### Roles and URL rules
 | URL | Who |
 |---|---|
-| `POST /auth/register`, `POST /auth/login`, `GET /health`, `GET /health/dependencies`, `GET /actuator/health` | everyone |
+| `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, `GET /health`, `GET /health/dependencies`, `GET /actuator/health` | everyone |
 | `/admin/**` | role ADMIN only (`403 FORBIDDEN` for a normal user). `POST /admin/reconcile` is the only admin endpoint so far |
 | everything else | any authenticated user. Unknown URLs also answer `401` without a token, so the API does not reveal which paths exist |
 
@@ -216,6 +227,8 @@ Before anything is stored, the upload reserves its quota and records the file as
 When a quota would be exceeded, the upload gets `422 QUOTA_EXCEEDED` and the message says how many bytes are still available.
 
 ## 6. Operational and admin
+
+The browser frontend is served by the same application: `GET /`, `/login.html`, `/register.html`, `/index.html`, `/files.html`, `/upload.html`, `/file.html?id=...`, `/profile.html`, `/css/**` and `/js/**` are public (they contain no data). Any other unknown path answers `401`.
 
 | Method | Path | Auth | Description |
 |---|---|---|---|

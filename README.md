@@ -2,7 +2,7 @@
 
 A secure, multi-user cloud storage application. Users register, log in, and upload, organize, search, download, and delete files. File contents live in MinIO (S3-compatible object storage). Metadata lives in PostgreSQL. Access is protected with Spring Security and JWT.
 
-> **Status:** Phase 5 (advanced storage). On top of file management: streaming upload of large files (up to 1 GB), SHA-256 duplicate detection per user, storage quotas, a usage report, and a reconciliation job that removes orphaned objects. Users can upload, download, list, search, filter, page, sort and delete their own files. Contents are streamed to MinIO, metadata is kept in PostgreSQL, and every endpoint is documented in Swagger UI at http://localhost:8080/swagger-ui.html. Folders and the frontend come in later phases.
+> **Status:** Phase 6 (frontend). A browser dashboard is served by the application at http://localhost:8080 : register, sign in, upload with progress, search and filter files, view details, download and delete. The session lives in an HttpOnly cookie (no tokens in localStorage). Earlier: Phase 5 (advanced storage). On top of file management: streaming upload of large files (up to 1 GB), SHA-256 duplicate detection per user, storage quotas, a usage report, and a reconciliation job that removes orphaned objects. Users can upload, download, list, search, filter, page, sort and delete their own files. Contents are streamed to MinIO, metadata is kept in PostgreSQL, and every endpoint is documented in Swagger UI at http://localhost:8080/swagger-ui.html. Folders come in a later phase.
 
 ## Features (planned)
 - Registration and login with BCrypt and JWT
@@ -97,6 +97,37 @@ $login = Invoke-RestMethod -Method Post -Uri http://localhost:8080/api/v1/auth/l
 Invoke-RestMethod -Uri http://localhost:8080/api/v1/auth/me -Headers @{ Authorization = "Bearer $($login.accessToken)" }
 ```
 
+### Use the web interface
+
+With the application running, open **http://localhost:8080** in a browser. You are sent to the sign-in page. Choose *Create an account*, then:
+
+| Page | What you can do |
+|---|---|
+| Dashboard | Storage used (split by file type), total files, free space, space wasted by duplicate copies, recent uploads |
+| My files | Search by name, filter by type, sort, page, download, delete (with a confirmation) |
+| Upload | Choose or drag files, per-file progress and cancel, duplicate and quota messages. Files over 100 MB are streamed |
+| File details | Type, size, upload time, SHA-256 (with copy), image preview, identical copies, download, delete |
+| Profile | Account details, storage, sign out |
+
+The pages must be opened from `http://localhost:8080`, not from a file on disk or another port: the session cookie only works on the same origin as the API. In production behind HTTPS set `COOKIE_SECURE=true`.
+
+Check the cookie behaviour against the real application (registers a random user):
+
+```powershell
+powershell -ExecutionPolicy Bypass -File .\scripts\frontend-smoke-test.ps1
+```
+
+**Browser tests (optional, no backend needed).** `frontend-tests/` holds a headless-browser test of the whole journey and an accessibility scan. They run against a small mock of the API (`mock-server.js`), so they prove the pages work against the documented API, not that the Spring code matches it. They need Node.js, Python, Playwright and, for the accessibility scan, axe-core:
+
+```powershell
+npm install axe-core                       # only for the accessibility scan
+pip install playwright; python -m playwright install chromium
+Start-Process node -ArgumentList "frontend-tests/mock-server.js","8099" -WindowStyle Hidden
+python frontend-tests/journey_test.py http://localhost:8099
+python frontend-tests/a11y_scan.py node_modules\axe-core\axe.min.js http://localhost:8099
+```
+Stop the mock afterwards (`Get-Process node | Stop-Process`, if no other Node program is running).
+
 ### Try the file API
 
 **Swagger UI (easiest).** Open http://localhost:8080/swagger-ui.html, run `POST /api/v1/auth/register` and `POST /api/v1/auth/login` ("Try it out"), copy the `accessToken`, press **Authorize**, paste it, and then use the **Files** endpoints. For uploads, "Choose File" appears in the `POST /api/v1/files` form.
@@ -147,19 +178,21 @@ cloudsync/
     ├── main/java/com/cloudsync/
     │   ├── CloudSyncApplication.java
     │   ├── config/         # ClockConfig, StorageProperties, MinioConfig, JwtConfig, JwtProperties, CorsProperties, UploadProperties, SchedulingConfig, OpenApiConfig
-    │   ├── controller/     # HealthController, ConnectivityController, AuthController, FileController
+    │   ├── controller/     # HealthController, ConnectivityController, AuthController, FileController, UsageController, AdminController
     │   ├── service/        # HealthService, ConnectivityService, AuthService, FileService, StaleFileCleaner
     │   ├── repository/     # UserRepository, FileMetadataRepository
     │   ├── entity/         # User, FileMetadata, Role
     │   ├── dto/            # request and response records (Register/Login/User/Token/Error ...)
-    │   ├── security/       # SecurityConfig, TokenService, CurrentUser, JSON 401/403 handlers
+    │   ├── security/       # SecurityConfig, TokenService, CurrentUser, AuthCookies, CookieCsrfFilter, ContentSecurityPolicyFilter, JSON 401/403 handlers
     │   ├── exception/      # custom exceptions, GlobalExceptionHandler (completed in Phase 10)
     │   ├── storage/        # StorageService, MinioStorageService, DigestingInputStream, BucketInitializer
     │   └── util/           # FilenameSanitizer, FileTypePolicy
     ├── main/resources/
     │   ├── application.yml
-    │   └── db/migration/   # V1 users, V2 file_metadata, V3 user role, V4 file status (Flyway)
+    │   ├── static/         # the frontend: *.html pages, css/app.css, js/*.js (served at /)
+    │   └── db/migration/   # V1 users, V2 file_metadata, V3 user role, V4 file status, V5 storage quota (Flyway)
     ├── test/java/com/cloudsync/   # unit tests and security tests
+    ├── frontend-tests/     # browser journey test, accessibility scan, mock API (not part of mvn test)
     └── scripts/            # auth-smoke-test.ps1, files-smoke-test.ps1, storage-smoke-test.ps1 (end-to-end checks against the running app)
 ```
 
@@ -170,13 +203,12 @@ cloudsync/
 - [x] Phase 2: Database and object storage: Flyway migrations, entities, repositories, MinIO connectivity
 - [x] Phase 3: Authentication and security: registration, login, BCrypt, JWT, authorization, CORS
 - [x] Phase 4: File management: storage layer, upload, download, delete, list, metadata, search, filter, pagination, sorting, failure recovery, Swagger (code delivered, verified). This covers the earlier Phases 4 and 5 and the search and pagination part of Phase 6
-- [ ] Phase 5 (advanced storage): SHA-256 hashing, duplicate detection, streaming upload of large files, metadata search, quotas, usage report, reconciliation of orphaned objects (code delivered, awaiting verification). Covers the old Phases 7, 8 and 9
+- [x] Phase 5 (advanced storage): SHA-256 hashing, duplicate detection, streaming upload of large files, metadata search, quotas, usage report, reconciliation of orphaned objects (code delivered, verified). Covers the old Phases 7, 8 and 9
 - [ ] Folders (rename, move) and trash/restore if wanted
-- [ ] Phase 6: (merged into Phase 4)
 - [ ] Phase 10: Error handling and logging
 - [ ] Phase 11: Swagger / OpenAPI polish (basic documentation for every endpoint is already part of Phase 4)
 - [ ] Phase 12: Unit and integration testing
-- [ ] Phase 13: Frontend
+- [ ] Phase 6 (frontend): dashboard, sign in/register, upload with progress, My files, file details, profile, HttpOnly cookie session, CSRF header guard, CSP (code delivered, awaiting verification). This is the old Phase 13
 - [ ] Phase 14: Full Docker deployment
 - [ ] Phase 15: GitHub Actions CI
 - [ ] Phase 16: Final documentation and polish

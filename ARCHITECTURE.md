@@ -147,6 +147,51 @@ Cost is O(number of objects) per run, which is fine for thousands and a reason t
 - Quotas are changed with SQL; there is no admin API yet.
 - Everything here was verified with unit tests and the smoke script against real Docker services, not with load tests.
 
+## 5c. Phase 6: browser frontend
+
+### Where the frontend lives and why
+The pages are static files in `src/main/resources/static/` and are served by the Spring Boot application itself. (The Phase 0 plan had a separate `frontend/` folder served from another port.) Serving them from the same origin as the API is what makes the safe cookie setup possible:
+- the browser sends the HttpOnly cookie only to the origin that set it, with `SameSite=Strict`;
+- no CORS is needed, so no other origin is ever allowed to talk to the API with credentials;
+- one jar and one `docker compose` service contain everything (the Docker phase needs no web server).
+
+The cost is that frontend changes need an application restart (or a rebuild); during development, changes to files under `target/classes/static` appear after `mvn compile`, and the IDE can hot-reload them.
+
+### Structure
+```
+static/
+  login.html register.html            public pages (split layout, accessible forms)
+  index.html files.html upload.html   signed-in pages, all with the same frame:
+  file.html profile.html                sidebar, top bar with search, <main>
+  css/app.css                         design tokens (CSS variables), light and dark, responsive
+  js/api.js      fetch/XMLHttpRequest wrapper: cookie, CSRF header, error mapping, 401 handling
+  js/ui.js       DOM builder h(), formatting, toasts, confirm dialog, icons
+  js/shell.js    sidebar, top bar, session check, mobile menu
+  js/usage.js    storage meter and the by-type bar
+  js/forms.js    accessible field errors
+  js/login.js register.js dashboard.js files.js upload.js file.js profile.js   one module per page
+```
+Plain ES modules (`<script type="module">`), no build step and no framework: every file is loaded as written. Each page script follows the same pattern: `initShell()` checks the session with `GET /auth/me` (a `401` sends the browser to `login.html?expired=1&next=...`), then the page loads its data and renders loading, empty, error and success states.
+
+### Request flow (browser)
+```
+login.html -> POST /auth/login (JSON)  -> Set-Cookie: cloudsync_session (HttpOnly, SameSite=Strict, Path=/api)
+files.html -> GET  /api/v1/files?...   -> cookie attached by the browser; JavaScript never sees it
+upload.html-> POST /api/v1/files       -> cookie + X-Requested-With (CookieCsrfFilter), XMLHttpRequest for progress
+link click -> GET  /api/v1/files/{id}/download -> a normal link; the cookie authenticates it
+logout     -> POST /api/v1/auth/logout -> cookie cleared
+```
+Server side, `BearerTokenResolver` (in `SecurityConfig`) takes the token from the `Authorization` header first and otherwise from the cookie; everything after that (JWT validation, roles, ownership checks) is unchanged, so cookie and header requests are authorized identically. `CookieCsrfFilter` and `ContentSecurityPolicyFilter` run before the authentication filter.
+
+### Key frontend decisions and trade-offs
+- **Uploads use `XMLHttpRequest`**, because `fetch` cannot report upload progress. Files up to 100 MB use the form endpoint, larger ones the streaming endpoint. Uploads run one at a time (several in parallel would only compete for bandwidth and quota).
+- **The filter state of "My files" lives in the URL** (`?q=&type=&sort=&page=`), so a view can be bookmarked and survives reload. A sequence number ensures a slow old response never overwrites a newer one.
+- **Type filters** map to the API's `contentType` filter, which accepts one exact type or one family. "Images", "PDFs", "Text" and "Archives" work; Office documents have no single type, so they appear only under "All files" (a multi-value filter would need a backend change).
+- **No client-side routing library.** Seven small pages are simpler and faster to understand than a single-page app; the cost is a full page load between sections.
+- **Safe DOM building.** Text from the server or the user is only inserted with `textContent` (through `h()`); `innerHTML` is used only for the fixed icon constants.
+- **Accessibility:** labels on every field, errors linked with `aria-describedby`, `aria-invalid`, focus moved to the first invalid field, a skip link, `aria-current` in the navigation, `role="progressbar"` with values, live regions for results and upload status, native `<dialog>` for confirmations (focus trap, Escape), visible focus rings, reduced-motion support, and colour contrast checked automatically in both themes.
+- **Limitations:** no folders, no rename, no bulk actions, no resumable uploads, no change-password or edit-profile (the API has none), and the profile page is read-only. Office documents have no type filter (see above).
+
 ## 6. Security architecture
 
 - BCrypt password hashing.

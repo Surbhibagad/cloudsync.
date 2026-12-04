@@ -73,11 +73,11 @@ Add-Content -Path .env -Value ("`nJWT_SECRET=" + [Convert]::ToBase64String($byte
 
 ## 4. Authorization
 
-1. Public: `POST /auth/register`, `POST /auth/login`, the health endpoints.
+1. Public: `POST /auth/register`, `POST /auth/login`, `POST /auth/logout`, the health endpoints, and the static frontend files (the pages contain no data).
 2. `/api/v1/admin/**`: role ADMIN only.
 3. Everything else: any authenticated user. This includes URLs that do not exist, so the API does not reveal which paths are real.
 
-**The caller's identity comes only from the verified token.** No endpoint accepts a user id from the path, query or body to decide *who* is calling. `CurrentUser.id(...)` reads it from the security context. Later phases follow the same rule for files: every query is scoped by the owner id from the token, and another user's file answers `404`, so its existence is not revealed.
+**The caller's identity comes only from the verified token** (read from the `Authorization` header or, for the browser, from the session cookie). No endpoint accepts a user id from the path, query or body to decide *who* is calling. `CurrentUser.id(...)` reads it from the security context. Later phases follow the same rule for files: every query is scoped by the owner id from the token, and another user's file answers `404`, so its existence is not revealed.
 
 **Roles:** `USER` and `ADMIN`, stored in `users.role`. Registration always creates `USER`. The request DTO has no role field, and there is no API to change a role. An administrator must be created directly in the database. A role is copied into the token at login, so a role change only takes effect when the old token expires.
 
@@ -86,12 +86,44 @@ Add-Content -Path .env -Value ("`nJWT_SECRET=" + [Convert]::ToBase64String($byte
 Only the origins in `CORS_ALLOWED_ORIGINS` (default: `http://localhost:5500`, `http://127.0.0.1:5500`, `http://localhost:3000`) may call the API from a browser.
 - Exact origins only. A wildcard or empty entry stops the application at startup.
 - Methods: GET, POST, PATCH, DELETE, OPTIONS. Request headers: `Authorization` and `Content-Type`.
-- Credentials (cookies) are not allowed, because the API uses a header token.
+- Credentials (cookies) are not allowed cross-origin. The browser frontend is served by this application (same origin), so it needs no CORS at all. A page on any other origin can neither send the session cookie nor add the `X-Requested-With` header (see section 6).
 - CORS is enforced by browsers. It does not stop curl or other programs, which is why authentication is still required.
 
-## 6. CSRF
+## 6. Browser sessions: cookie, CSRF and CSP (Phase 6)
 
-CSRF protection is switched off. It defends against browsers attaching cookies automatically. This API uses no cookies and no server sessions (`STATELESS`), and the token is sent explicitly in a header by the frontend code, so a malicious website cannot make a browser send it. If cookies are ever introduced for authentication, CSRF protection must be turned back on.
+### Why an HttpOnly cookie instead of a token in localStorage
+Anything in `localStorage` or `sessionStorage` can be read by JavaScript. One cross-site scripting (XSS) bug, in our code or in a library, would let an attacker copy the token and use it from anywhere until it expires. A cookie marked **HttpOnly** is attached by the browser but is invisible to scripts, so XSS can still make requests *from the victim's open page* but cannot steal the credential. The frontend therefore stores **nothing**: no token, no password, no user data in any web storage. This is verified by the browser test.
+
+### The session cookie
+`POST /auth/login` returns the token in the body (for scripts, curl and Swagger, as before) **and** sets the cookie `cloudsync_session`:
+
+| Attribute | Value | What it prevents |
+|---|---|---|
+| `HttpOnly` | on | Scripts reading the token (XSS theft) |
+| `SameSite` | `Strict` | The browser sending the cookie on any request that starts from another site |
+| `Path` | `/api` | Sending the cookie for page and script requests |
+| `Secure` | `COOKIE_SECURE` (default `false`) | Sending the cookie over plain HTTP. **Set it to `true` in production**; with `false` it only works for `http://localhost` |
+| `Max-Age` | same as the token lifetime | A cookie that outlives its token |
+
+The browser frontend ignores the token in the login response body and never touches it.
+
+### CSRF (cross-site request forgery)
+Browsers attach cookies automatically, so cookie authentication needs a CSRF defence (this section previously said CSRF protection was off because no cookies existed). Spring's built-in CSRF filter is still disabled, and replaced by two layers:
+1. `SameSite=Strict` stops browsers from sending the cookie in cross-site requests at all.
+2. `CookieCsrfFilter`: a request that is authenticated **only by the cookie** and changes data (anything except GET, HEAD, OPTIONS, TRACE) must carry `X-Requested-With: CloudSync`, otherwise `403 CSRF_REJECTED`. A foreign page cannot add a custom header without a CORS preflight, and the CORS rules do not allow that header, so it cannot forge the request. (This is the "custom request header" defence from the OWASP CSRF cheat sheet.)
+
+Requests with an `Authorization: Bearer` header need no CSRF header: browsers never add that header by themselves, so there is nothing to forge. If both a header and a cookie are sent, the header wins and the cookie is ignored. Login and register ignore any existing token or cookie, and require `Content-Type: application/json`, which a cross-site HTML form cannot send.
+
+### Logout
+`POST /auth/logout` clears the cookie and always succeeds, even with an expired or garbage cookie. A JWT is stateless, so a token that was copied elsewhere stays valid until it expires (limitation 2 below).
+
+### Content-Security-Policy and XSS
+Every response (except Swagger UI, which needs inline scripts) carries `default-src 'self'; img-src 'self' data:; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'`. The pages therefore contain no inline scripts, no inline event handlers and no `style=` attributes (a test enforces this), load nothing from other sites, and cannot be embedded in another site's frame (clickjacking). The JavaScript also never inserts server or user text with `innerHTML`: file names, emails and error messages go through `textContent`. The policy is a second line of defence behind that.
+
+### Other frontend rules
+- After login the browser is sent only to a same-site page name (`next` is checked against a strict pattern), so a crafted link cannot redirect to another site.
+- Every client-side check (file type, size, password length) is advisory. The server repeats all of them.
+- Error messages from the API are shown as plain text.
 
 ## 7. Error responses
 
@@ -160,14 +192,16 @@ Remaining risks: no rate limiting, so a user can still hold connections open wit
 These are real gaps. They are listed so they are decisions, not surprises.
 
 1. **No brute-force protection.** Login is not rate limited and accounts are not locked, so an attacker can try many passwords. BCrypt slows each try, but a limit per IP and per account is needed. Planned with the error-handling and hardening phase.
-2. **No logout or token revocation.** A JWT stays valid until it expires. "Logout" in the frontend can only delete the token on the client. A stolen token works until expiry. The 60-minute lifetime limits the damage. Refresh tokens and a revocation list are possible later steps.
+2. **No token revocation.** Logout clears the browser cookie, but a JWT stays valid until it expires. A token copied before logout (for example from the login response body, or a captured request) works until expiry. The 60-minute lifetime limits the damage. A revocation list or short-lived access tokens with refresh tokens are possible later steps.
 3. **No refresh tokens.** After expiry the user logs in again.
 4. **Registration reveals whether an email is registered** (`409`). This is a usability trade-off. Hiding it would require email verification, which is out of scope.
 5. **No email verification and no password reset.**
 6. **Transport security is not handled by the application.** Tokens and passwords are only protected on the network if the deployment uses HTTPS. Local development uses plain HTTP. A production deployment must put the API behind HTTPS (and add HSTS).
 7. **One shared secret (HS256).** Anyone who obtains `JWT_SECRET` can mint tokens for any user, including ADMIN. Rotating the secret invalidates all tokens. Key rotation without logging everyone out is not supported.
 8. **Roles are read from the token**, not looked up per request. A demoted admin keeps the role until the token expires.
-9. **Where the frontend stores the token** (memory, `sessionStorage`, `localStorage`) decides how exposed it is to cross-site scripting. This is decided in Phase 13.
+9. **The login response still contains the token in its JSON body** (kept for scripts, curl and Swagger). The browser frontend ignores it, but a script running on the page during login could read it. The HttpOnly cookie protects the stored session, not that one response. A cookie-only mode for browser clients is a possible hardening step.
+9b. **A login CSRF is limited, not impossible**: login requires JSON (blocking form posts), but the session fixation of an attacker's account into a victim's browser is not specifically defended.
+9c. **Plain HTTP in development.** `Secure` cookies and HSTS require HTTPS, which the application does not terminate. Put it behind a TLS proxy and set `COOKIE_SECURE=true`.
 10. **`/api/v1/health/dependencies` is public** and reports whether the database and storage are UP or DOWN. It never shows hostnames, credentials or error details, but it could be restricted later.
 11. **No malware scanning and no per-user quota yet.** The type check is an allowlist plus magic numbers, not an antivirus. Quota arrives in a later phase, until then one user can store unlimited files (each at most 100 MB).
 12. **Magic-number checks are shallow.** They stop disguised files, not a malformed but correctly started PDF or ZIP. Downloads are always attachments, which limits what such a file can do.
@@ -186,5 +220,9 @@ These are real gaps. They are listed so they are decisions, not surprises.
 | File rules, ownership, failure recovery | `FileServiceTest`, `StaleFileCleanerTest`, `FilenameSanitizerTest`, `FileTypePolicyTest` |
 | File HTTP contract and token-only identity | `FileControllerTest` |
 | Files against real PostgreSQL and MinIO, with two users | `scripts/files-smoke-test.ps1` |
+| Cookie login/logout, cookie authentication, CSRF header rule, cookie attributes | `CookieAuthenticationTest`, `AuthCookiesTest` |
+| Static pages public, CSP header, no inline scripts/styles/handlers | `StaticFrontendTest` |
+| Cookie behaviour against the real application | `scripts/frontend-smoke-test.ps1` |
+| The whole browser journey, cookie storage rules, accessibility, mobile layout | `frontend-tests/journey_test.py` and `frontend-tests/a11y_scan.py` (run against a mock API, see README) |
 
 Run the automated tests with `mvn test` and the smoke test against the running application with `.\scripts\auth-smoke-test.ps1`.

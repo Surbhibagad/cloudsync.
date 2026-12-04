@@ -79,19 +79,21 @@ Empty folder, loading, error, offline or server unavailable, quota full, session
 - Consistent spacing scale (4/8/16/24 px).
 - Light theme first. Dark mode is optional later.
 
-## 7. Frontend structure (planned)
-```
-frontend/
-  index.html  login.html  register.html
-  css/styles.css
-  js/api.js      # fetch wrapper, token handling, error mapping
-  js/auth.js     # login, register, logout
-  js/files.js    # list, search, rename, delete
-  js/upload.js   # upload with progress
-  js/ui.js       # modals, toasts
-```
+## 7. Frontend structure (implemented in Phase 6)
+The pages are served by the Spring Boot application from `src/main/resources/static/` (same origin as the API, so the session can live in an HttpOnly cookie). See [ARCHITECTURE.md](ARCHITECTURE.md) section 5c for the file layout and decisions.
+
+| Screen | Route |
+|---|---|
+| Sign in | `/login.html` |
+| Create account | `/register.html` |
+| Dashboard | `/index.html` (also `/`) |
+| My files (search, type filters, sort, paging, delete) | `/files.html` |
+| Upload (drag and drop, progress per file) | `/upload.html` |
+| File details (metadata, SHA-256, preview, duplicates, download, delete) | `/file.html?id=<uuid>` |
+| Profile (account, storage, sign out) | `/profile.html` |
+
+Folders, rename/move and trash from sections 2 and 4 are not part of the current API and are therefore not in the interface yet.
 
 ## 8. Security notes for the UI
-- Escape all user-provided text before inserting into the DOM (prevents XSS).
-- Prefer `textContent` over `innerHTML`.
-- Token storage trade-offs (memory or sessionStorage vs localStorage) will be discussed in Phase 13.
+- Escape all user-provided text before inserting into the DOM: done by inserting text only with `textContent`.
+- No token or credential is kept in `localStorage` or `sessionStorage`: the session is an HttpOnly cookie set by the server (see SECURITY.md section 6).
