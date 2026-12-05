@@ -40,9 +40,10 @@ Every error, whether from validation, business rules or the security filters, ha
 | 422 | `QUOTA_EXCEEDED` | The upload would take the user over their storage quota. Nothing is stored |
 | 500 | `INTERNAL_ERROR` | Unexpected server error. Details are only in the server log |
 | 503 | `STORAGE_UNAVAILABLE` | Object storage is down. An upload that fails this way leaves nothing behind |
+| 503 | `DATABASE_UNAVAILABLE` | The database cannot be reached (connection refused, pool exhausted, timeout). Nothing internal is revealed; retry shortly |
 
 ### Status codes
-200 OK, 201 Created, 204 No Content, 400 validation error, 401 unauthenticated, 403 forbidden, 404 not found (also for other users' resources), 409 conflict, 413 payload too large, 415 unsupported type, 422 quota exceeded, 500 internal error.
+200 OK, 201 Created, 204 No Content, 400 validation error, 401 unauthenticated, 403 forbidden, 404 not found (also for other users' resources), 409 conflict, 413 payload too large, 415 unsupported type, 422 quota exceeded, 500 internal error, 503 storage or database unavailable.
 
 ### CORS
 Browsers may call the API only from the origins listed in `CORS_ALLOWED_ORIGINS` (exact origins, no wildcards). Allowed methods: GET, POST, PATCH, DELETE, OPTIONS. Allowed request headers: `Authorization`, `Content-Type`. Cookies are not used.

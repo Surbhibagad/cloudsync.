@@ -58,7 +58,7 @@ Add-Content -Path .env -Value ("`nJWT_SECRET=" + [Convert]::ToBase64String($byte
 docker compose up -d
 docker compose ps
 
-# 4. Run the tests
+# 4. Run the tests (unit tests need no Docker; `mvn verify` also runs the integration tests and needs Docker Desktop running; see TESTING.md)
 mvn test
 
 # 5. Start the application (Flyway creates the tables, the bucket is created automatically)
@@ -207,7 +207,7 @@ cloudsync/
 - [ ] Folders (rename, move) and trash/restore if wanted
 - [ ] Phase 10: Error handling and logging
 - [ ] Phase 11: Swagger / OpenAPI polish (basic documentation for every endpoint is already part of Phase 4)
-- [ ] Phase 12: Unit and integration testing
+- [ ] Phase 7 (testing and QA): separate unit (`mvn test`) and Testcontainers integration (`mvn verify`) tests, failure scenarios, user isolation, coverage report (code delivered, awaiting verification: see TESTING.md). This is the old Phase 12
 - [ ] Phase 6 (frontend): dashboard, sign in/register, upload with progress, My files, file details, profile, HttpOnly cookie session, CSRF header guard, CSP (code delivered, awaiting verification). This is the old Phase 13
 - [ ] Phase 14: Full Docker deployment
 - [ ] Phase 15: GitHub Actions CI
