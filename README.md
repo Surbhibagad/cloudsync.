@@ -25,6 +25,7 @@ Java 21, Spring Boot 4.1.1, Spring Security, Spring Data JPA, Flyway, PostgreSQL
 | [ARCHITECTURE.md](ARCHITECTURE.md) | System architecture |
 | [DATABASE.md](DATABASE.md) | Database design |
 | [API.md](API.md) | REST API (implemented and planned endpoints) |
+| [DEPLOYMENT.md](DEPLOYMENT.md) | Containers, production setup, CI, operating notes |
 | [SECURITY.md](SECURITY.md) | Authentication flow, security controls, known limitations |
 | [AGENTS.md](AGENTS.md) | Rules for AI-assisted development |
 
@@ -66,6 +67,17 @@ mvn spring-boot:run
 ```
 
 If `.env` already contains a `JWT_SECRET=REPLACE_WITH_GENERATED_SECRET` line, delete that line before step 2. Otherwise there are two `JWT_SECRET` lines and the placeholder may win, which stops the application at startup. The `.env.example` file lists every setting.
+
+### Run the whole stack in Docker (no JDK or Maven needed)
+
+```powershell
+# after steps 1 and 2 above (.env created from .env.example, JWT secret added)
+powershell -ExecutionPolicy Bypass -File scripts\preflight.ps1 -EnvFile .env -Local
+docker compose -f docker-compose.prod.yml --env-file .env up -d --build
+```
+
+Then open http://localhost:8080. This builds the application image and starts the application, PostgreSQL and MinIO
+together, with health checks and persistent volumes. See [DEPLOYMENT.md](DEPLOYMENT.md) for the production setup, CI and security notes.
 
 Check that it works (in a second PowerShell window):
 
@@ -171,8 +183,12 @@ The object storage web console is available at http://localhost:9001 (log in wit
 ```
 cloudsync/
 ├── pom.xml
-├── docker-compose.yml
+├── Dockerfile              # production image (multi-stage, non-root)
+├── docker-compose.yml      # development: PostgreSQL + MinIO only
+├── docker-compose.prod.yml # full stack: application + PostgreSQL + MinIO
+├── .github/                # CI workflows (ci.yml, codeql.yml) and dependabot.yml
 ├── .env.example            # template, committed
+├── .env.production.example # production template, committed
 ├── .env                    # your secrets, NOT committed
 └── src/
     ├── main/java/com/cloudsync/
@@ -207,10 +223,9 @@ cloudsync/
 - [ ] Folders (rename, move) and trash/restore if wanted
 - [ ] Phase 10: Error handling and logging
 - [ ] Phase 11: Swagger / OpenAPI polish (basic documentation for every endpoint is already part of Phase 4)
-- [ ] Phase 7 (testing and QA): separate unit (`mvn test`) and Testcontainers integration (`mvn verify`) tests, failure scenarios, user isolation, coverage report (code delivered, awaiting verification: see TESTING.md). This is the old Phase 12
+- [x] Phase 7 (testing and QA): separate unit (`mvn test`) and Testcontainers integration (`mvn verify`) tests, failure scenarios, user isolation, coverage report (verified: 264 unit + 86 integration tests passing, 91.6% line coverage; see TESTING.md). This is the old Phase 12
 - [ ] Phase 6 (frontend): dashboard, sign in/register, upload with progress, My files, file details, profile, HttpOnly cookie session, CSRF header guard, CSP (code delivered, awaiting verification). This is the old Phase 13
-- [ ] Phase 14: Full Docker deployment
-- [ ] Phase 15: GitHub Actions CI
+- [ ] Phase 8 (Docker and CI/CD): Dockerfile, full-stack Compose, health checks, volumes, preflight, GitHub Actions CI, CodeQL, Dependabot (code delivered, NOT yet run: see DEPLOYMENT.md section 9). This covers the old Phases 14 and 15
 - [ ] Phase 16: Final documentation and polish
 
 ## Security

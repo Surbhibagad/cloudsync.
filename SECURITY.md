@@ -187,6 +187,14 @@ Every response (except Swagger UI, which needs inline scripts) carries `default-
 
 Remaining risks: no rate limiting, so a user can still hold connections open with slow uploads; quota stays reserved by an upload for as long as it is open; admin role is granted by SQL only.
 
+## 8d. Containers and CI (Phase 8)
+
+- The application image contains only a JRE and the jar, runs as uid 10001 with a read-only root file system, no capabilities and `no-new-privileges`. Secrets are passed as environment variables at run time and are never part of an image layer (`.dockerignore` excludes `.env`).
+- In the full-stack Compose file PostgreSQL and MinIO publish no ports and sit on an `internal` network without outbound access; only the application is published, on `127.0.0.1`, for a reverse proxy that terminates TLS.
+- `scripts/preflight.ps1` refuses placeholder, short, reused or development secrets, `COOKIE_SECURE` other than `true` for production, and an environment file that Git tracks.
+- CI fails if an environment or key file is tracked, scans the image and the repository (dependencies, committed secrets, Dockerfile misconfiguration) with Trivy, reviews new dependencies on pull requests, and runs CodeQL. Dependabot opens update pull requests weekly.
+- Limits: images are pinned to major versions, not digests; actions to version tags, not SHAs; the application uses the MinIO root key; see DEPLOYMENT.md section 9.
+
 ## 9. Known limitations (not yet addressed)
 
 These are real gaps. They are listed so they are decisions, not surprises.

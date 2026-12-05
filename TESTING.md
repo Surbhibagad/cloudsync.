@@ -106,22 +106,34 @@ The second real run (observed log) showed the cause: the original `SocketTimeout
 
 ## 5. Results
 
-**Status: pending. Run `mvn verify` and `scripts\test-report.ps1`, then paste the output here or send it back.**
+**Status: passing. Last full run: 2026-12-05, `mvn test` then `mvn verify` on the project owner's Windows 11 machine (Docker Desktop, Java 21), report from `scripts\test-report.ps1`, results pasted by the project owner.**
 
-Results observed so far, with their source:
+| Suite | Tests run | Passed | Failed | Errors | Skipped |
+|---|---:|---:|---:|---:|---:|
+| Unit tests (`*Test`, surefire, 25 classes) | 264 | 264 | 0 | 0 | 0 |
+| Integration tests (`*IT`, failsafe, 12 classes, real PostgreSQL 17 and MinIO in Docker) | 86 | 86 | 0 | 0 | 0 |
+| **Total** | **350** | **350** | **0** | **0** | **0** |
 
-| Run | Observed result | Source |
+`mvn verify` finished with BUILD SUCCESS in about 2 minutes 11 seconds. JaCoCo line coverage: **91.6 %
+(939 of 1,025 lines)** over 74 classes. This is a measure of which lines the tests execute, not of how
+good the assertions are; it is reported, not enforced.
+
+Integration tests per class (from the same run): AuthenticationIT 20, AuthorizationIT 6, DatabaseFailureIT 4,
+DatabaseOutageIT 1 (about 26 s, real paused database), DatabaseSchemaIT 9, DuplicateDetectionIT 5,
+FileLifecycleIT 13, InvalidUploadIT 6, QuotaIT 5, ReconciliationIT 2, StorageFailureIT 8, UserIsolationIT 7.
+
+### History of the Phase 7 runs (all observed)
+| Run | Result | What happened |
 |---|---|---|
-| `mvn test` at the end of Phase 5 | 199 tests, 0 failures after the `MinioStorageServiceTest` fix | pasted by the project owner |
-| `scripts\frontend-smoke-test.ps1` (Phase 6) | ALL CHECKS PASSED, 52 checks, against the real backend | pasted by the project owner |
-| `mvn test` including the Phase 6 and Phase 7 unit tests | **not yet run** | n/a |
-| `mvn verify` (integration tests), first run | 86 run, 1 failure (`DatabaseOutageIT`: 500 instead of 503), 0 errors, 0 skipped; the fix for it is in this version | pasted by the project owner |
-| `mvn verify`, second run (first fix attempt) | 86 run, 1 failure (same `DatabaseOutageIT` 500), 0 errors, 0 skipped | pasted by the project owner |
-| `mvn verify`, after the second fix | **not yet run** | n/a |
+| Earlier, end of Phase 5 | `mvn test`: 199 tests, 0 failures | after the `MinioStorageServiceTest` fix |
+| Phase 6 | `frontend-smoke-test.ps1`: 52 checks passed | real backend |
+| First Phase 7 build | compile error | `IntegrationTestBase`: an `int` passed where MinIO needs a boxed `Long`; fixed |
+| `mvn verify` run 1 | 86 run, 1 failure | `DatabaseOutageIT`: 500 instead of 503 during a real outage |
+| `mvn verify` run 2 | 86 run, 1 failure | same test; the log showed the real cause (a failed rollback hid the original connection error); handler extended |
+| `mvn verify` run 3 | 86 run, 0 failures | all green; this is the result in the table above |
 
-When the real run is done, replace the two "not yet run" rows with the numbers from
-`target\test-report.md` (tests, failures, errors, skipped, and the JaCoCo line coverage) and keep
-the date and the exact command.
+Not covered by these numbers: the browser UI tests under `frontend-tests` and `scripts\*-smoke-test.ps1`
+(run separately, see section 6).
 
 ## 6. Known gaps (honest list)
 

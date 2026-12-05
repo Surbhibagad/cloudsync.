@@ -1,0 +1,150 @@
+# CloudSync full stack: application + PostgreSQL + MinIO, all in containers.
+#
+#   docker compose -f docker-compose.prod.yml --env-file .env up -d --build
+#
+# Differences from docker-compose.yml (which only starts PostgreSQL and MinIO for local development):
+#   - the application runs in a container built from ./Dockerfile
+#   - PostgreSQL and MinIO publish NO ports; only the application is reachable, and only from this machine
+#     (127.0.0.1) so that a reverse proxy can add HTTPS in front of it
+#   - no credential has a default: a missing value stops "docker compose" before anything starts
+#   - containers run unprivileged where the images allow it
+#
+# Start-up order: postgres healthy -> minio running and answering -> application. See DEPLOYMENT.md.
+
+name: cloudsync
+
+x-hardened: &hardened
+  restart: unless-stopped
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  postgres:
+    <<: *hardened
+    image: ${POSTGRES_IMAGE:-postgres:17-alpine}
+    environment:
+      POSTGRES_DB: ${DB_NAME:?Set DB_NAME}
+      POSTGRES_USER: ${DB_USER:?Set DB_USER}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+    networks: [backend]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 12
+      start_period: 10s
+
+  # One-shot helper: a fresh Docker volume is owned by root, but MinIO runs as uid 65532 (Chainguard image),
+  # so the volume is handed over once. It exits immediately afterwards.
+  minio-permissions:
+    image: ${HELPER_IMAGE:-busybox:1.37}
+    restart: "no"
+    user: "0:0"
+    command: ["sh", "-c", "chown -R 65532:65532 /data"]
+    volumes:
+      - miniodata:/data
+    cap_drop: [ALL]
+    cap_add: [CHOWN]
+    security_opt:
+      - no-new-privileges:true
+    networks: [backend]
+
+  minio:
+    <<: *hardened
+    image: ${MINIO_IMAGE:?Set MINIO_IMAGE}
+    user: "65532:65532"
+    command: ["server", "/data", "--console-address", ":9001"]
+    environment:
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
+    volumes:
+      - miniodata:/data
+    cap_drop: [ALL]
+    networks: [backend]
+    depends_on:
+      minio-permissions:
+        condition: service_completed_successfully
+    # No "ports": the S3 API and the web console are only reachable by the application, inside the network.
+
+  # The MinIO image has no shell or curl, so it cannot run its own health check. This one-shot container
+  # waits until MinIO answers, and the application waits for this container. Without it the application
+  # would start before MinIO accepts connections and stop with "Cannot reach object storage".
+  minio-ready:
+    image: ${HELPER_IMAGE:-busybox:1.37}
+    restart: "no"
+    user: "65534:65534"
+    command:
+      - sh
+      - -c
+      - "until wget -q -O /dev/null http://minio:9000/minio/health/ready; do echo waiting for minio; sleep 2; done"
+    depends_on:
+      - minio
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    networks: [backend]
+
+  app:
+    <<: *hardened
+    build:
+      context: .
+    image: cloudsync:${APP_VERSION:-local}
+    depends_on:
+      postgres:
+        condition: service_healthy
+      minio-ready:
+        condition: service_completed_successfully
+    environment:
+      # Addresses inside the Compose network. They deliberately override DB_HOST / MINIO_ENDPOINT from .env,
+      # which point at localhost for local development.
+      DB_HOST: postgres
+      DB_PORT: "5432"
+      DB_NAME: ${DB_NAME:?Set DB_NAME}
+      DB_USER: ${DB_USER:?Set DB_USER}
+      DB_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD}
+      MINIO_ENDPOINT: http://minio:9000
+      MINIO_ROOT_USER: ${MINIO_ROOT_USER:?Set MINIO_ROOT_USER}
+      MINIO_ROOT_PASSWORD: ${MINIO_ROOT_PASSWORD:?Set MINIO_ROOT_PASSWORD}
+      MINIO_BUCKET: ${MINIO_BUCKET:-cloudsync-files}
+      JWT_SECRET: ${JWT_SECRET:?Set JWT_SECRET}
+      JWT_EXPIRATION_MINUTES: ${JWT_EXPIRATION_MINUTES:-60}
+      JWT_ISSUER: ${JWT_ISSUER:-cloudsync}
+      # The frontend is served by the application itself (same origin), so CORS only matters for other origins.
+      CORS_ALLOWED_ORIGINS: ${CORS_ALLOWED_ORIGINS:-http://localhost:8080}
+      MAX_FILE_SIZE: ${MAX_FILE_SIZE:-100MB}
+      MAX_STREAM_FILE_SIZE: ${MAX_STREAM_FILE_SIZE:-1GB}
+      # Secure defaults for production. Local testing over http:// sets COOKIE_SECURE=false and may enable Swagger in .env.
+      COOKIE_SECURE: ${COOKIE_SECURE:-true}
+      SWAGGER_ENABLED: ${SWAGGER_ENABLED:-false}
+      RECONCILE_ENABLED: ${RECONCILE_ENABLED:-true}
+      RECONCILE_DELETE_ORPHANS: ${RECONCILE_DELETE_ORPHANS:-true}
+      RECONCILE_ORPHAN_GRACE: ${RECONCILE_ORPHAN_GRACE:-PT1H}
+    ports:
+      # Loopback only. Put a reverse proxy with HTTPS in front (DEPLOYMENT.md), do not publish this on 0.0.0.0.
+      - "127.0.0.1:${APP_PORT:-8080}:8080"
+    # Read-only root file system: a compromised process cannot modify the application or plant files.
+    read_only: true
+    tmpfs:
+      # Uploads above 1 MB are spooled to a temp file here before they go to storage (RAM-backed).
+      - /tmp:size=512m
+    cap_drop: [ALL]
+    mem_limit: ${APP_MEMORY:-1500m}
+    networks: [backend, public]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/api/v1/health || exit 1"]
+      interval: 15s
+      timeout: 5s
+      retries: 5
+      start_period: 60s
+
+networks:
+  # "internal" has no route to the outside world: the database and object storage cannot call out.
+  backend:
+    internal: true
+  public: {}
+
+volumes:
+  pgdata:
+  miniodata:

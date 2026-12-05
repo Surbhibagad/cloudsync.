@@ -61,7 +61,11 @@ try {
     $r = Invoke-Curl @("$BaseUrl/some-unknown-page.html")
     Check-Status "unknown paths still answer 401 (no path discovery)" 401 $r
     $r = Invoke-Curl @("$BaseUrl/swagger-ui.html")
-    Check-True "Swagger UI still reachable" ($r.Status -eq 200 -or $r.Status -eq 302) "status $($r.Status)"
+    if ($r.Status -eq 404 -or $r.Status -eq 401) {
+        Write-Host "INFO  Swagger UI is disabled (SWAGGER_ENABLED=false); skipping the reachability check" -ForegroundColor Yellow
+    } else {
+        Check-True "Swagger UI still reachable" ($r.Status -eq 200 -or $r.Status -eq 302) "status $($r.Status)"
+    }
     $r = Invoke-Curl @("$BaseUrl/swagger-ui/index.html")
     Check-True "Swagger UI is not given the strict CSP (it needs inline scripts)" (-not ($r.Headers -match "(?im)^Content-Security-Policy:"))
 
@@ -153,3 +157,4 @@ finally {
 Write-Host ""
 if ($script:failures -eq 0) { Write-Host "ALL CHECKS PASSED" -ForegroundColor Green; exit 0 }
 else { Write-Host ("{0} CHECK(S) FAILED" -f $script:failures) -ForegroundColor Red; exit 1 }
+

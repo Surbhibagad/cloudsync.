@@ -1,0 +1,18 @@
+# Nothing here is needed to build the image, and some of it must never end up inside one.
+.git
+.gitignore
+.gitattributes
+.github
+.env
+.env.*
+!.env.example
+target
+node_modules
+frontend-tests
+scripts
+*.md
+*.log
+logs
+.idea
+.vscode
+*.iml

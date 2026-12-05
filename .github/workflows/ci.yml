@@ -1,0 +1,220 @@
+# Continuous integration: on every push and pull request the code is checked, tested, built, packaged in a
+# container, started as a real stack and scanned. Nothing here needs a secret: every credential used by the
+# test stack is generated fresh inside the job and thrown away with it.
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# The default token can only read the repository. Jobs that need more ask for it explicitly.
+permissions:
+  contents: read
+
+# A newer push to the same branch cancels the older, now pointless, run.
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  MINIO_IMAGE: cgr.dev/chainguard/minio:latest
+
+jobs:
+  hygiene:
+    name: Repository hygiene
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - name: No environment file or key material is tracked
+        run: |
+          bad="$(git ls-files | grep -E '(^|/)\.env($|\.)' | grep -vE '\.env\.(example|production\.example)$' || true)"
+          if [ -n "$bad" ]; then echo "Tracked environment files:"; echo "$bad"; exit 1; fi
+          keys="$(git ls-files | grep -E '\.(pem|key|p12|jks|pfx)$' || true)"
+          if [ -n "$keys" ]; then echo "Tracked key files:"; echo "$keys"; exit 1; fi
+          echo "ok"
+      - name: Preflight refuses the development template in production mode
+        shell: pwsh
+        run: |
+          cp .env.example .env.ci-negative
+          ./scripts/preflight.ps1 -EnvFile .env.ci-negative
+          if ($LASTEXITCODE -eq 0) { throw "preflight accepted the development template as production configuration" }
+          Write-Host "preflight correctly rejected the template"
+          exit 0
+
+  test:
+    name: Build and test (unit + integration)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+          cache: maven
+      # "verify" runs the unit tests (surefire), packages the jar, runs the Testcontainers integration tests
+      # (failsafe, uses the Docker that is installed on the runner) and writes the JaCoCo report.
+      - name: mvn verify
+        run: mvn -B -ntp verify
+      - name: Test report (counts read from the XML files Maven wrote)
+        if: always()
+        shell: pwsh
+        run: |
+          ./scripts/test-report.ps1
+          if (Test-Path target/test-report.md) { Get-Content target/test-report.md | Add-Content $env:GITHUB_STEP_SUMMARY }
+        continue-on-error: true
+      - name: Keep reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-reports
+          path: |
+            target/surefire-reports
+            target/failsafe-reports
+            target/site/jacoco
+            target/test-report.md
+          if-no-files-found: ignore
+          retention-days: 14
+      - name: Keep the jar
+        uses: actions/upload-artifact@v4
+        with:
+          name: cloudsync-jar
+          path: target/cloudsync-*.jar
+          if-no-files-found: error
+          retention-days: 14
+
+  container:
+    name: Container image and full-stack smoke test
+    runs-on: ubuntu-latest
+    needs: [hygiene, test]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Generate throw-away credentials for this run only
+        run: |
+          {
+            echo "DB_NAME=cloudsync"
+            echo "DB_USER=cloudsync_ci"
+            echo "DB_PASSWORD=$(openssl rand -hex 24)"
+            echo "MINIO_IMAGE=${MINIO_IMAGE}"
+            echo "MINIO_ROOT_USER=ci_minio_$(openssl rand -hex 4)"
+            echo "MINIO_ROOT_PASSWORD=$(openssl rand -hex 24)"
+            echo "JWT_SECRET=$(openssl rand -base64 48 | tr -d '\n')"
+            echo "COOKIE_SECURE=true"
+            echo "SWAGGER_ENABLED=false"
+          } > .env.ci
+          # keep the values out of the job log even if a later step prints the file by mistake
+          while IFS='=' read -r k v; do case "$k" in DB_PASSWORD|MINIO_ROOT_PASSWORD|JWT_SECRET|MINIO_ROOT_USER) echo "::add-mask::$v";; esac; done < .env.ci
+      - name: Preflight (production rules) accepts the generated configuration
+        shell: pwsh
+        run: ./scripts/preflight.ps1 -EnvFile .env.ci
+      - name: Validate the Compose files
+        run: |
+          docker compose -f docker-compose.prod.yml --env-file .env.ci config --quiet
+          cp .env.example .env.dev-check && docker compose -f docker-compose.yml --env-file .env.dev-check config --quiet
+      - name: Build the image
+        run: docker compose -f docker-compose.prod.yml --env-file .env.ci build
+      - name: Start the full stack
+        run: docker compose -f docker-compose.prod.yml --env-file .env.ci up -d
+      - name: Wait until the application container reports healthy
+        run: |
+          for i in $(seq 1 60); do
+            state="$(docker inspect -f '{{.State.Health.Status}}' "$(docker compose -f docker-compose.prod.yml --env-file .env.ci ps -q app)" 2>/dev/null || echo starting)"
+            echo "app health: $state"
+            [ "$state" = "healthy" ] && exit 0
+            sleep 5
+          done
+          echo "application never became healthy"; exit 1
+      - name: Containers run as the intended users
+        run: |
+          app="$(docker compose -f docker-compose.prod.yml --env-file .env.ci ps -q app)"
+          uid="$(docker exec "$app" id -u)"
+          echo "application uid: $uid"
+          [ "$uid" != "0" ] || { echo "application runs as root"; exit 1; }
+          [ "$(docker inspect -f '{{.HostConfig.ReadonlyRootfs}}' "$app")" = "true" ] || { echo "root file system is writable"; exit 1; }
+      - name: Only the application is reachable from outside
+        run: |
+          docker compose -f docker-compose.prod.yml --env-file .env.ci ps --format '{{.Service}} {{.Publishers}}'
+          for svc in postgres minio; do
+            id="$(docker compose -f docker-compose.prod.yml --env-file .env.ci ps -q "$svc")"
+            ports="$(docker inspect -f '{{json .NetworkSettings.Ports}}' "$id")"
+            echo "$svc ports: $ports"
+            echo "$ports" | grep -q 'HostPort' && { echo "$svc publishes a host port"; exit 1; } || true
+          done
+      - name: End-to-end smoke test over HTTP
+        run: ./scripts/ci-smoke.sh http://127.0.0.1:8080
+      - name: Data survives removing and re-creating every container (persistent volumes)
+        run: |
+          BASE=http://127.0.0.1:8080
+          PASS="Persist-$(date +%s)-Aa1!"
+          EMAIL="persist-$(date +%s)@example.com"
+          curl -sf -X POST "$BASE/api/v1/auth/register" -H 'Content-Type: application/json' \
+            -d "{\"name\":\"Persist\",\"email\":\"$EMAIL\",\"password\":\"$PASS\"}" > /dev/null
+          TOKEN="$(curl -sf -X POST "$BASE/api/v1/auth/login" -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\"}" | python3 -c 'import sys,json; print(json.load(sys.stdin)["accessToken"])')"
+          printf 'persistence check %s\n' "$(date +%s)" > persist.txt
+          ID="$(curl -sf -X POST "$BASE/api/v1/files" -H "Authorization: Bearer $TOKEN" -F "file=@persist.txt" \
+            | python3 -c 'import sys,json; print(json.load(sys.stdin)["id"])')"
+          # "down" WITHOUT -v removes the containers but keeps the named volumes
+          docker compose -f docker-compose.prod.yml --env-file .env.ci down
+          docker compose -f docker-compose.prod.yml --env-file .env.ci up -d
+          for i in $(seq 1 60); do
+            curl -sf "$BASE/api/v1/health/dependencies" 2>/dev/null | grep -q '"storage":"UP"' && break
+            sleep 3
+          done
+          TOKEN2="$(curl -sf -X POST "$BASE/api/v1/auth/login" -H 'Content-Type: application/json' \
+            -d "{\"email\":\"$EMAIL\",\"password\":\"$PASS\"}" | python3 -c 'import sys,json; print(json.load(sys.stdin)["accessToken"])')"
+          curl -sf -H "Authorization: Bearer $TOKEN2" "$BASE/api/v1/files/$ID/download" -o persist-after.txt
+          cmp persist.txt persist-after.txt
+          echo "user, file record and stored object all survived"
+      - name: Container logs (on failure)
+        if: failure()
+        run: docker compose -f docker-compose.prod.yml --env-file .env.ci logs --no-color --tail 200
+      - name: Scan the image for known vulnerabilities (HIGH and CRITICAL with a fix available)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: cloudsync:local
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          vuln-type: os,library
+      - name: Tear down
+        if: always()
+        run: |
+          docker compose -f docker-compose.prod.yml --env-file .env.ci down -v
+          rm -f .env.ci .env.dev-check .env.ci-negative persist.txt persist-after.txt
+
+  security:
+    name: Dependency and secret scan
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      # Scans pom.xml dependencies for known vulnerabilities, the repository for committed secrets, and the
+      # Dockerfile and Compose files for risky settings.
+      - name: Trivy filesystem scan
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          scan-type: fs
+          scanners: vuln,secret,misconfig
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+          skip-dirs: frontend-tests,target
+
+  dependency-review:
+    name: Dependency review (pull requests)
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/dependency-review-action@v4
+        with:
+          fail-on-severity: high
