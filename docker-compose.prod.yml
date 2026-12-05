@@ -39,7 +39,7 @@ services:
   # One-shot helper: a fresh Docker volume is owned by root, but MinIO runs as uid 65532 (Chainguard image),
   # so the volume is handed over once. It exits immediately afterwards.
   minio-permissions:
-    image: ${HELPER_IMAGE:-busybox:1.37}
+    image: ${HELPER_IMAGE:-busybox:1.38}
     restart: "no"
     user: "0:0"
     command: ["sh", "-c", "chown -R 65532:65532 /data"]
@@ -72,7 +72,7 @@ services:
   # waits until MinIO answers, and the application waits for this container. Without it the application
   # would start before MinIO accepts connections and stop with "Cannot reach object storage".
   minio-ready:
-    image: ${HELPER_IMAGE:-busybox:1.37}
+    image: ${HELPER_IMAGE:-busybox:1.38}
     restart: "no"
     user: "65534:65534"
     command:
