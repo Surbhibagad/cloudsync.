@@ -9,7 +9,7 @@
 # Secrets are never baked into the image: every credential is passed as an environment variable at run time.
 
 # ---------- Stage 1: build ----------
-FROM maven:3.9-eclipse-temurin-21 AS build
+FROM maven:3.10.0-eclipse-temurin-27 AS build
 WORKDIR /build
 
 # Dependencies first: this layer is only rebuilt when pom.xml changes, so normal code changes build fast.
