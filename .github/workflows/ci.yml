@@ -174,7 +174,7 @@ jobs:
         if: failure()
         run: docker compose -f docker-compose.prod.yml --env-file .env.ci logs --no-color --tail 200
       - name: Scan the image for known vulnerabilities (HIGH and CRITICAL with a fix available)
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.36.0
         with:
           image-ref: cloudsync:local
           severity: HIGH,CRITICAL
@@ -196,7 +196,7 @@ jobs:
       # Scans pom.xml dependencies for known vulnerabilities, the repository for committed secrets, and the
       # Dockerfile and Compose files for risky settings.
       - name: Trivy filesystem scan
-        uses: aquasecurity/trivy-action@0.28.0
+        uses: aquasecurity/trivy-action@0.36.0
         with:
           scan-type: fs
           scanners: vuln,secret,misconfig
@@ -218,3 +218,4 @@ jobs:
       - uses: actions/dependency-review-action@v4
         with:
           fail-on-severity: high
+
