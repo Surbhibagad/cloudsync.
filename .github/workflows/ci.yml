@@ -145,7 +145,7 @@ jobs:
             echo "$ports" | grep -q 'HostPort' && { echo "$svc publishes a host port"; exit 1; } || true
           done
       - name: End-to-end smoke test over HTTP
-        run: ./scripts/ci-smoke.sh http://127.0.0.1:8080
+        run: bash ./scripts/ci-smoke.sh http://127.0.0.1:8080
       - name: Data survives removing and re-creating every container (persistent volumes)
         run: |
           BASE=http://127.0.0.1:8080
@@ -218,5 +218,6 @@ jobs:
       - uses: actions/dependency-review-action@v4
         with:
           fail-on-severity: high
+
 
 
