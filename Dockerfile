@@ -22,7 +22,7 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests package \
     && cp "$(ls target/*.jar | grep -v '\.original$' | head -n 1)" /build/app.jar
 
 # ---------- Stage 2: runtime ----------
-FROM eclipse-temurin:21-jre-alpine
+FROM eclipse-temurin:25-jre-alpine
 
 # Pick up security fixes published after the base image was built (CI scans for them).
 RUN apk upgrade --no-cache
