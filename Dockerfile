@@ -24,6 +24,9 @@ RUN --mount=type=cache,target=/root/.m2 mvn -B -q -DskipTests package \
 # ---------- Stage 2: runtime ----------
 FROM eclipse-temurin:21-jre-alpine
 
+# Pick up security fixes published after the base image was built (CI scans for them).
+RUN apk upgrade --no-cache
+
 # A fixed, unprivileged user. It owns nothing except the jar, and has no shell and no home directory content.
 RUN addgroup -S -g 10001 cloudsync \
     && adduser -S -u 10001 -G cloudsync -h /app -s /sbin/nologin cloudsync
@@ -45,3 +48,4 @@ HEALTHCHECK --interval=15s --timeout=5s --start-period=60s --retries=5 \
 
 # "exec" makes Java process 1, so "docker stop" delivers SIGTERM to it and Spring shuts down gracefully.
 ENTRYPOINT ["sh", "-c", "exec java $JAVA_OPTS -jar /app/app.jar"]
+
