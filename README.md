@@ -212,21 +212,7 @@ cloudsync/
     └── scripts/            # auth-smoke-test.ps1, files-smoke-test.ps1, storage-smoke-test.ps1 (end-to-end checks against the running app)
 ```
 
-## Roadmap and progress
 
-- [x] Phase 0: Environment and planning documents
-- [x] Phase 1: Spring Boot scaffold, health endpoint, PostgreSQL in Docker Compose
-- [x] Phase 2: Database and object storage: Flyway migrations, entities, repositories, MinIO connectivity
-- [x] Phase 3: Authentication and security: registration, login, BCrypt, JWT, authorization, CORS
-- [x] Phase 4: File management: storage layer, upload, download, delete, list, metadata, search, filter, pagination, sorting, failure recovery, Swagger (code delivered, verified). This covers the earlier Phases 4 and 5 and the search and pagination part of Phase 6
-- [x] Phase 5 (advanced storage): SHA-256 hashing, duplicate detection, streaming upload of large files, metadata search, quotas, usage report, reconciliation of orphaned objects (code delivered, verified). Covers the old Phases 7, 8 and 9
-- [ ] Folders (rename, move) and trash/restore if wanted
-- [ ] Phase 10: Error handling and logging
-- [ ] Phase 11: Swagger / OpenAPI polish (basic documentation for every endpoint is already part of Phase 4)
-- [x] Phase 7 (testing and QA): separate unit (`mvn test`) and Testcontainers integration (`mvn verify`) tests, failure scenarios, user isolation, coverage report (verified: 264 unit + 86 integration tests passing, 91.6% line coverage; see TESTING.md). This is the old Phase 12
-- [ ] Phase 6 (frontend): dashboard, sign in/register, upload with progress, My files, file details, profile, HttpOnly cookie session, CSRF header guard, CSP (code delivered, awaiting verification). This is the old Phase 13
-- [ ] Phase 8 (Docker and CI/CD): Dockerfile, full-stack Compose, health checks, volumes, preflight, GitHub Actions CI, CodeQL, Dependabot (code delivered, NOT yet run: see DEPLOYMENT.md section 9). This covers the old Phases 14 and 15
-- [ ] Phase 16: Final documentation and polish
 
 ## Security
 Secrets are provided through environment variables or the git-ignored `.env` file. Only `.env.example` is committed. Passwords are stored as BCrypt hashes, tokens are signed JWTs, and every endpoint except register, login and the health checks requires a valid token. See [SECURITY.md](SECURITY.md) for the details and the known limitations. The storage bucket is private. The `/api/v1/health/dependencies` endpoint reports only UP or DOWN and never exposes hostnames, credentials or error details.
